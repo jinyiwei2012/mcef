@@ -20,7 +20,6 @@
 
 package com.cinemamod.mcef;
 
-import net.minecraft.client.Minecraft;
 import org.cef.CefApp;
 import org.cef.CefClient;
 import org.cef.CefSettings;
@@ -30,8 +29,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
+import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.Objects;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -45,10 +45,18 @@ final class CefUtil {
     private static CefApp cefAppInstance;
     private static CefClient cefClientInstance;
 
-    private static final Path CACHE_PATH = Minecraft.getInstance().gameDirectory
-            .toPath()
-            .resolve("mods")
-            .resolve("mcef-cache");
+    private static final Path CACHE_PATH = MCEFPaths.cacheDirectory();
+
+    /** Linux helper binary, relative to the platform library directory. */
+    private static final String LINUX_HELPER = "jcef_helper";
+
+    /** macOS helper bundles, relative to the platform library directory. */
+    private static final List<String> MACOS_HELPERS = List.of(
+            "jcef_app.app/Contents/Frameworks/jcef Helper.app/Contents/MacOS/jcef Helper",
+            "jcef_app.app/Contents/Frameworks/jcef Helper (GPU).app/Contents/MacOS/jcef Helper (GPU)",
+            "jcef_app.app/Contents/Frameworks/jcef Helper (Plugin).app/Contents/MacOS/jcef Helper (Plugin)",
+            "jcef_app.app/Contents/Frameworks/jcef Helper (Renderer).app/Contents/MacOS/jcef Helper (Renderer)"
+    );
 
     private static void setUnixExecutable(File file) {
         Set<PosixFilePermission> perms = new HashSet<>();
@@ -59,51 +67,64 @@ final class CefUtil {
         try {
             Files.setPosixFilePermissions(file.toPath(), perms);
         } catch (IOException e) {
-            MCEF.getLogger().error("Failed to set " + file + " as executable.", e);
+            MCEF.getLogger().error("Failed to set {} as executable.", file, e);
+        }
+    }
+
+    /** Marks the platform-specific helper binaries as executable. */
+    private static void ensureHelpersExecutable(MCEFPlatform platform) {
+        File platformDirectory = new File(System.getProperty("mcef.libraries.path"), platform.getNormalizedName());
+        if (platform.isLinux()) {
+            setUnixExecutable(new File(platformDirectory, LINUX_HELPER));
+        } else if (platform.isMacOS()) {
+            for (String helper : MACOS_HELPERS) {
+                setUnixExecutable(new File(platformDirectory, helper));
+            }
         }
     }
 
     static boolean init() {
+        try {
+            return initInternal();
+        } catch (RuntimeException | LinkageError error) {
+            MCEF.markInitializationFailed(error);
+            MCEF.getLogger().error("Could not initialize CEF", error);
+            return false;
+        }
+    }
+
+    private static boolean initInternal() {
         MCEFPlatform platform = MCEFPlatform.getPlatform();
 
-        // Ensure binaries are executable
-        if (platform.isLinux()) {
-            File jcefHelperFile = new File(System.getProperty("mcef.libraries.path"), platform.getNormalizedName() + "/jcef_helper");
-            setUnixExecutable(jcefHelperFile);
-        } else if (platform.isMacOS()) {
-            File mcefLibrariesPath = new File(System.getProperty("mcef.libraries.path"));
-            File jcefHelperFile = new File(mcefLibrariesPath, platform.getNormalizedName() + "/jcef_app.app/Contents/Frameworks/jcef Helper.app/Contents/MacOS/jcef Helper");
-            File jcefHelperGPUFile = new File(mcefLibrariesPath, platform.getNormalizedName() + "/jcef_app.app/Contents/Frameworks/jcef Helper (GPU).app/Contents/MacOS/jcef Helper (GPU)");
-            File jcefHelperPluginFile = new File(mcefLibrariesPath, platform.getNormalizedName() + "/jcef_app.app/Contents/Frameworks/jcef Helper (Plugin).app/Contents/MacOS/jcef Helper (Plugin)");
-            File jcefHelperRendererFile = new File(mcefLibrariesPath, platform.getNormalizedName() + "/jcef_app.app/Contents/Frameworks/jcef Helper (Renderer).app/Contents/MacOS/jcef Helper (Renderer)");
-            setUnixExecutable(jcefHelperFile);
-            setUnixExecutable(jcefHelperGPUFile);
-            setUnixExecutable(jcefHelperPluginFile);
-            setUnixExecutable(jcefHelperRendererFile);
-        }
+        ensureHelpersExecutable(platform);
 
-        String[] cefSwitches = new String[]{
+        List<String> cefSwitchesList = new ArrayList<>(List.of(
                 "--autoplay-policy=no-user-gesture-required",
                 "--disable-web-security",
-                "--enable-widevine-cdm" // https://canary.discord.com/channels/985588552735809696/992495232035868682/1151704612924039218
-                // TODO: should probably make this configurable
-                //       based off this page: https://magpcss.org/ceforum/viewtopic.php?f=6&t=11672
-                //       it seems the solution to the white screen is to add the "--disable-gpu" switch
-                //       but that shouldn't be done on all devices, so either we need to figure out a pattern and setup code to add the switch based off that, or add it as a config, if that is the case
-        };
+                "--enable-widevine-cdm"
+        ));
+
+        // Handle GPU switch based on environment detection
+        if (shouldDisableGpu(platform)) {
+            cefSwitchesList.add("--disable-gpu");
+        }
+
+        String[] cefSwitches = cefSwitchesList.toArray(new String[0]);
 
         if (!CefApp.startup(cefSwitches)) {
+            MCEF.markInitializationFailed(new IllegalStateException("CefApp.startup returned false"));
             return false;
         }
 
         MCEFSettings settings = MCEF.getSettings();
+        validateSettings(settings);
 
         CefSettings cefSettings = new CefSettings();
         cefSettings.windowless_rendering_enabled = true;
         if (settings.isUsingCache()) cefSettings.cache_path = CACHE_PATH.toAbsolutePath().toString(); // jcef wants an absolute path, so make sure it's absolute
         cefSettings.background_color = cefSettings.new ColorType(0, 255, 255, 255);
         // Set the user agent if there's one defined in MCEFSettings
-        if (!Objects.equals(settings.getUserAgent(), "null")) {
+        if (settings.getUserAgent() != null) {
             cefSettings.user_agent = settings.getUserAgent();
         } else {
             // If there is no custom defined user agent, set a user agent product.
@@ -117,11 +138,55 @@ final class CefUtil {
         return init = true;
     }
 
+    private static void validateSettings(MCEFSettings settings) {
+        String mirror = settings.getDownloadMirror();
+        if (mirror == null || mirror.isBlank()) {
+            MCEF.getLogger().warn("Download mirror is null or blank, using default");
+        }
+        // Additional validation could go here
+    }
+
+    /**
+     * Decides whether GPU rendering should be disabled, either because the user asked for it or
+     * because a Wayland session is detected on Linux (where CEF's GPU path is unreliable).
+     */
+    private static boolean shouldDisableGpu(MCEFPlatform platform) {
+        if (Boolean.parseBoolean(System.getProperty("mcef.disable.gpu"))) {
+            MCEF.getLogger().info("GPU rendering disabled via mcef.disable.gpu property");
+            return true;
+        }
+        if (!platform.isLinux()) {
+            return false;
+        }
+        String xdgSessionType = System.getenv("XDG_SESSION_TYPE");
+        String waylandDisplay = System.getenv("WAYLAND_DISPLAY");
+        if ("wayland".equalsIgnoreCase(xdgSessionType) || (waylandDisplay != null && !waylandDisplay.isBlank())) {
+            MCEF.getLogger().info("Detected Wayland session, disabling GPU for compatibility");
+            return true;
+        }
+        return false;
+    }
+
     static void shutdown() {
-        if (isInit()) {
-            init = false;
-            cefClientInstance.dispose();
-            cefAppInstance.dispose();
+        CefClient client = cefClientInstance;
+        CefApp app = cefAppInstance;
+        init = false;
+        cefClientInstance = null;
+        cefAppInstance = null;
+
+        if (client != null) {
+            try {
+                client.dispose();
+            } catch (RuntimeException | LinkageError error) {
+                MCEF.getLogger().error("Could not dispose CEF client", error);
+            }
+        }
+        if (app != null) {
+            try {
+                app.dispose();
+            } catch (RuntimeException | LinkageError error) {
+                MCEF.getLogger().error("Could not dispose CEF app", error);
+            }
         }
     }
 

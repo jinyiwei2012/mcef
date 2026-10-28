@@ -20,107 +20,80 @@
 
 package com.cinemamod.mcef.internal;
 
+import com.cinemamod.mcef.MCEF;
+import com.cinemamod.mcef.MCEFLifecycle;
 import com.mojang.blaze3d.vertex.PoseStack;
-import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.network.chat.Component;
 
 public class MCEFDownloaderMenu extends Screen {
-    private final Screen menu;
+    private static final Component TITLE = Component.literal("正在准备 MCEF");
+    private static final Component PREPARING = Component.literal("正在准备 Chromium 运行库，请稍候...");
 
-    public MCEFDownloaderMenu(Screen menu) {
-        super(Component.literal("MCEF is downloading required libraries..."));
-        this.menu = menu;
+    private final Screen previousScreen;
+    private boolean leaving;
+
+    public MCEFDownloaderMenu(Screen previousScreen) {
+        super(TITLE);
+        this.previousScreen = previousScreen;
+    }
+
+    @Override
+    public void tick() {
+        if (leaving) {
+            return;
+        }
+
+        MCEFLifecycle.State state = MCEF.getLifecycleState();
+        if (state == MCEFLifecycle.State.READY) {
+            MCEF.initialize();
+        } else if (state == MCEFLifecycle.State.INITIALIZED) {
+            leaveToPreviousScreen();
+        } else if (state == MCEFLifecycle.State.FAILED) {
+            leaving = true;
+            Minecraft.getInstance().setScreen(new MCEFInitializationErrorScreen(previousScreen));
+        } else if (state == MCEFLifecycle.State.SHUTTING_DOWN
+                || state == MCEFLifecycle.State.TERMINATED) {
+            leaveToPreviousScreen();
+        }
+    }
+
+    private void leaveToPreviousScreen() {
+        leaving = true;
+        Minecraft.getInstance().setScreen(previousScreen);
     }
 
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         renderBackground(graphics);
-        double cx = width / 2d;
-        double cy = height / 2d;
 
-        double progressBarHeight = 14;
-        double progressBarWidth = width / 3d; // TODO: base off screen with (1/3 of screen)
-
-        PoseStack poseStack = graphics.pose();
-
-        /* Draw Progress Bar */
-        poseStack.pushPose();
-        poseStack.translate(cx, cy, 0);
-        poseStack.translate(-progressBarWidth / 2d, -progressBarHeight / 2d, 0);
-        graphics.fill( // bar border
-                0, 0,
-                (int) progressBarWidth,
-                (int) progressBarHeight,
-                -1
-        );
-        graphics.fill( // bar padding
-                2, 2,
-                (int) progressBarWidth - 2,
-                (int) progressBarHeight - 2,
-                -16777215
-        );
-        graphics.fill( // bar bar
-                4, 4,
-                (int) ((progressBarWidth - 4) * MCEFDownloadListener.INSTANCE.getProgress()),
-                (int) progressBarHeight - 4,
-                -1
-        );
-        poseStack.popPose();
-
-        // putting this here incase I want to re-add a third line later on
-        // allows me to generalize the code to not care about line count
-        String[] text = new String[]{
-                MCEFDownloadListener.INSTANCE.getTask(),
-                Math.round(MCEFDownloadListener.INSTANCE.getProgress() * 100) + "%",
-        };
-
-        /* Draw Text */
-        // calculate offset for the top line
-        int oSet = ((font.lineHeight / 2) + ((font.lineHeight + 2) * (text.length + 2))) + 4;
-        poseStack.pushPose();
-        poseStack.translate(
-                (int) (cx),
-                (int) (cy - oSet),
-                0
-        );
-        // draw menu name
-        graphics.drawString(
-                font,
-                ChatFormatting.GOLD + title.getString(),
-                (int) -(font.width(title.getString()) / 2d), 0,
-                0xFFFFFF
-        );
-        // draw text
-        int index = 0;
-        for (String s : text) {
-            if (index == 1) {
-                poseStack.translate(0, font.lineHeight + 2, 0);
-            }
-
-            poseStack.translate(0, font.lineHeight + 2, 0);
-            graphics.drawString(
-                    font,
-                    s,
-                    (int) -(font.width(s) / 2d), 0,
-                    0xFFFFFF
-            );
-            index++;
+        double centerX = width / 2d;
+        double centerY = height / 2d;
+        float progress = Math.max(0.0f, Math.min(1.0f, MCEFDownloadListener.INSTANCE.getProgress()));
+        String task = MCEFDownloadListener.INSTANCE.getTask();
+        if (task == null || task.isBlank()) {
+            task = PREPARING.getString();
         }
-        poseStack.popPose();
+        String percentage = Math.round(progress * 100) + "%";
 
-        // TODO: if listener.isFailed(), draw some "Failed to initialize MCEF" text with an "OK" button to proceed
-    }
+        PoseStack pose = graphics.pose();
+        pose.pushPose();
+        pose.translate(centerX, centerY - 35, 0);
+        graphics.drawCenteredString(font, title, 0, 0, 0xFFFFFF);
+        pose.translate(0, font.lineHeight + 12, 0);
+        graphics.drawCenteredString(font, task, 0, 0, 0xE0E0E0);
+        pose.translate(0, font.lineHeight + 10, 0);
 
-    @Override
-    public void tick() {
-        if (MCEFDownloadListener.INSTANCE.isDone() || MCEFDownloadListener.INSTANCE.isFailed()) {
-            onClose();
-            Minecraft.getInstance().setScreen(menu);
-        }
+        int barWidth = Math.min(280, Math.max(160, width / 3));
+        int barHeight = 12;
+        graphics.fill(-barWidth / 2, 0, barWidth / 2, barHeight, 0xFF303030);
+        graphics.fill(-barWidth / 2 + 2, 2,
+                -barWidth / 2 + 2 + Math.round((barWidth - 4) * progress), barHeight - 2, 0xFFFFFFFF);
+        pose.translate(0, barHeight + 8, 0);
+        graphics.drawCenteredString(font, percentage, 0, 0, 0xFFFFFF);
+        pose.popPose();
     }
 
     @Override

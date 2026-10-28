@@ -6,6 +6,16 @@
  *     modify it under the terms of the GNU Lesser General Public
  *     License as published by the Free Software Foundation; either
  *     version 2.1 of the License, or (at your option) any later version.
+ *
+ *     This library is distributed in the hope that it will be useful,
+ *     but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *     MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ *     Lesser General Public License for more details.
+ *
+ *     You should have received a copy of the GNU Lesser General Public
+ *     License along with this library; if not, write to the Free Software
+ *     Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301
+ *     USA
  */
 
 package com.cinemamod.mcef;
@@ -18,16 +28,33 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /** Maintains reusable browser instances for callers that opt into sharing. */
 public class BrowserPoolManager {
     private static final int MAX_POOL_SIZE = 50;
     private static final long BROWSER_TIMEOUT_MS = 300_000;
+    private static final long CLEANUP_INTERVAL_MS = 60_000;
 
     private final Map<String, PooledBrowser> browserCache = new ConcurrentHashMap<>();
     private final LinkedHashMap<String, Long> lastAccessTime = new LinkedHashMap<>(16, 0.75f, true);
+    private final ScheduledExecutorService cleanupExecutor = Executors.newSingleThreadScheduledExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "mcef-browser-pool-cleanup");
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    public BrowserPoolManager() {
+        cleanupExecutor.scheduleAtFixedRate(this::cleanup, CLEANUP_INTERVAL_MS,
+                CLEANUP_INTERVAL_MS, TimeUnit.MILLISECONDS);
+    }
 
     public synchronized MCEFBrowser getBrowser(String url, boolean transparent, boolean shared, Object owner) {
+        if (MCEF.getLifecycleState() != MCEFLifecycle.State.INITIALIZED) {
+            throw new IllegalStateException("MCEF is not initialized");
+        }
         String cacheKey = getCacheKey(url, transparent);
         PooledBrowser pooledBrowser = browserCache.get(cacheKey);
         if (pooledBrowser != null && pooledBrowser.shared && shared) {
@@ -74,12 +101,21 @@ public class BrowserPoolManager {
 
     public synchronized void cleanup() {
         long now = System.currentTimeMillis();
+        int totalBrowsers = browserCache.size();
+        int sharedBrowsers = 0;
+        int expiredBrowsers = 0;
+
         List<String> expiredKeys = new ArrayList<>();
         for (Map.Entry<String, Long> entry : lastAccessTime.entrySet()) {
             PooledBrowser pooledBrowser = browserCache.get(entry.getKey());
-            if (pooledBrowser != null && pooledBrowser.owners.isEmpty()
-                    && now - entry.getValue() > BROWSER_TIMEOUT_MS) {
-                expiredKeys.add(entry.getKey());
+            if (pooledBrowser != null) {
+                if (pooledBrowser.shared) {
+                    sharedBrowsers++;
+                }
+                if (pooledBrowser.owners.isEmpty()
+                        && now - entry.getValue() > BROWSER_TIMEOUT_MS) {
+                    expiredKeys.add(entry.getKey());
+                }
             }
         }
         for (String key : expiredKeys) {
@@ -87,17 +123,26 @@ public class BrowserPoolManager {
             lastAccessTime.remove(key);
             if (pooledBrowser != null) {
                 pooledBrowser.browser.close(true);
-                MCEF.LOGGER.info("Cleaned up unused browser from pool");
+                expiredBrowsers++;
             }
         }
-        if (!expiredKeys.isEmpty()) {
-            MCEF.LOGGER.info("Pool cleanup: removed {} browsers (pool size: {})",
-                    expiredKeys.size(), browserCache.size());
+        if (expiredBrowsers > 0) {
+            MCEF.LOGGER.info("Pool cleanup: removed {}/{} browsers (shared: {}, remaining: {})",
+                    expiredBrowsers, totalBrowsers, sharedBrowsers, browserCache.size());
         }
     }
 
     public synchronized void shutdown() {
         MCEF.LOGGER.info("Shutting down browser pool ({} browsers)", browserCache.size());
+        cleanupExecutor.shutdown();
+        try {
+            if (!cleanupExecutor.awaitTermination(5, TimeUnit.SECONDS)) {
+                cleanupExecutor.shutdownNow();
+            }
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            cleanupExecutor.shutdownNow();
+        }
         for (PooledBrowser pooledBrowser : browserCache.values()) {
             pooledBrowser.browser.close(true);
         }

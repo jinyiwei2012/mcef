@@ -22,17 +22,16 @@ package com.cinemamod.mcef;
 
 import com.cinemamod.mcef.listeners.MCEFInitListener;
 import net.minecraft.client.Minecraft;
+import org.cef.CefApp;
+import org.cef.CefApp.CefAppState;
 import org.cef.misc.CefCursorType;
 import org.lwjgl.glfw.GLFW;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.BufferedReader;
-import java.io.File;
 import java.io.IOException;
-import java.io.InputStreamReader;
-import java.net.URL;
-import java.util.*;
+import java.util.HashMap;
+import java.util.concurrent.TimeUnit;
 
 /**
  * An API to create Chromium web browsers in Minecraft. Uses
@@ -40,15 +39,40 @@ import java.util.*;
  */
 public final class MCEF {
     public static final Logger LOGGER = LoggerFactory.getLogger("MCEF");
-    private static MCEFSettings settings;
+    private static volatile MCEFSettings settings;
     private static MCEFApp app;
     private static MCEFClient client;
     private static BrowserPoolManager browserPool;
 
-    private static final ArrayList<MCEFInitListener> awaitingInit = new ArrayList<>();
+    private static final MCEFLifecycle LIFECYCLE = new MCEFLifecycle();
+    private static final Object NATIVE_LOCK = new Object();
+    private static volatile Thread nativeThread;
+    private static final ThreadLocal<Boolean> IN_ASSERTION = ThreadLocal.withInitial(() -> false);
+
+    /** How long CEF gets to finish native destruction before shutdown gives up. */
+    private static final long SHUTDOWN_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(2);
+    /** Delay between message-loop pumps while waiting for CEF to terminate. */
+    private static final long SHUTDOWN_PUMP_INTERVAL_MS = 10;
 
     public static void scheduleForInit(MCEFInitListener task) {
-        awaitingInit.add(task);
+        LIFECYCLE.addCallback(task);
+    }
+
+    public static MCEFLifecycle.State getLifecycleState() {
+        return LIFECYCLE.getState();
+    }
+
+    public static String getInitializationError() {
+        Throwable error = LIFECYCLE.getInitializationError();
+        return error == null ? null : error.toString();
+    }
+
+    public static void markLibrariesReady() {
+        LIFECYCLE.markLibrariesReady();
+    }
+
+    public static void markInitializationFailed(Throwable error) {
+        LIFECYCLE.markInitializationFailed(error);
     }
 
     public static Logger getLogger() {
@@ -60,15 +84,22 @@ public final class MCEF {
      * @return Returns the existing {@link MCEFSettings} or creates a new {@link MCEFSettings} and loads from disk (blocking)
      */
     public static MCEFSettings getSettings() {
-        if (settings == null) {
-            settings = new MCEFSettings();
-            try {
-                settings.load();
-            } catch (IOException e) {
-                e.printStackTrace();
+        MCEFSettings current = settings;
+        if (current == null) {
+            synchronized (MCEF.class) {
+                current = settings;
+                if (current == null) {
+                    current = new MCEFSettings();
+                    try {
+                        current.load();
+                    } catch (IOException error) {
+                        LOGGER.error("Failed to load MCEF settings", error);
+                    }
+                    settings = current;
+                }
             }
         }
-        return settings;
+        return current;
     }
 
     /**
@@ -76,42 +107,45 @@ public final class MCEF {
      * This should not be called by anything else.
      */
     public static boolean initialize() {
-        MCEF.getLogger().info("Initializing CEF on " + MCEFPlatform.getPlatform().getNormalizedName() + "...");
-        if (CefUtil.init()) {
-            app = new MCEFApp(CefUtil.getCefApp());
-            client = new MCEFClient(CefUtil.getCefClient());
-
-            awaitingInit.forEach(t -> t.onInit(true));
-            awaitingInit.clear();
-            MCEF.getLogger().info("Chromium Embedded Framework initialized");
-
-            browserPool = new BrowserPoolManager();
-            MCEF.getLogger().info("Browser pool manager initialized");
-
-            app.getHandle().registerSchemeHandlerFactory(
-                    "mod", "",
-                    (browser, frame, url, request) -> new ModScheme(request.getURL())
-            );
-
-            // Handle shutdown events, macOS is special
-            // These are important; the jcef process will linger around if not done
-            MCEFPlatform platform = MCEFPlatform.getPlatform();
-            if (platform.isLinux() || platform.isWindows()) {
-                Runtime.getRuntime().addShutdownHook(new Thread(MCEF::shutdown, "MCEF-Shutdown"));
-            } else if (platform.isMacOS()) {
-                CefUtil.getCefApp().macOSTerminationRequestRunnable = () -> {
-                    shutdown();
-                    Minecraft.getInstance().stop();
-                };
-            }
-
-            return true;
+        if (!LIFECYCLE.beginInitialization()) {
+            return getLifecycleState() == MCEFLifecycle.State.INITIALIZED;
         }
-        awaitingInit.forEach(t -> t.onInit(false));
-        awaitingInit.clear();
-        MCEF.getLogger().error("Could not initialize Chromium Embedded Framework");
-        shutdown();
-        return false;
+        try {
+            MCEFPlatform platform = MCEFPlatform.getPlatform();
+            MCEF.getLogger().info("Initializing CEF on {}...", platform.getNormalizedName());
+            if (!Minecraft.getInstance().isSameThread()) {
+                throw new IllegalStateException("CEF must be initialized on the Minecraft thread");
+            }
+            nativeThread = Thread.currentThread();
+            synchronized (NATIVE_LOCK) {
+                if (!CefUtil.init()) {
+                    cleanupFailedInitialization();
+                    if (getLifecycleState() != MCEFLifecycle.State.FAILED) {
+                        markInitializationFailed(new IllegalStateException("CEF initialization failed"));
+                    }
+                    return false;
+                }
+                app = new MCEFApp(CefUtil.getCefApp());
+                client = new MCEFClient(CefUtil.getCefClient());
+                browserPool = new BrowserPoolManager();
+                app.getHandle().registerSchemeHandlerFactory(
+                        "mod", "", (browser, frame, url, request) -> new ModScheme(request.getURL()));
+                if (platform.isMacOS()) {
+                    CefUtil.getCefApp().macOSTerminationRequestRunnable =
+                            () -> Minecraft.getInstance().execute(Minecraft.getInstance()::stop);
+                }
+                LIFECYCLE.markInitialized();
+                MCEF.getLogger().info("Chromium Embedded Framework initialized");
+                return true;
+            }
+        } catch (RuntimeException | LinkageError error) {
+            synchronized (NATIVE_LOCK) {
+                cleanupFailedInitialization();
+            }
+            markInitializationFailed(error);
+            MCEF.getLogger().error("Could not initialize Chromium Embedded Framework", error);
+            return false;
+        }
     }
 
     /**
@@ -184,22 +218,85 @@ public final class MCEF {
      * @return true if MCEF is initialized correctly, false if not
      */
     public static boolean isInitialized() {
-        return client != null;
+        return getLifecycleState() == MCEFLifecycle.State.INITIALIZED;
     }
 
     /**
      * Request a shutdown of MCEF/CEF. Nothing will happen if not initialized.
      */
     public static void shutdown() {
-        if (isInitialized()) {
+        if (nativeThread != Thread.currentThread()) {
+            MCEF.getLogger().warn("Ignoring CEF shutdown request from a non-native thread");
+            return;
+        }
+        if (!LIFECYCLE.beginShutdown()) {
+            return;
+        }
+        synchronized (NATIVE_LOCK) {
             if (browserPool != null) {
                 browserPool.shutdown();
                 browserPool = null;
-                MCEF.getLogger().info("Browser pool manager shut down");
             }
             CefUtil.shutdown();
             client = null;
-            app = null;
+            if (app != null && nativeThread == Thread.currentThread()) {
+                awaitCefTermination(app.getHandle());
+                if (app.getHandle().getState() != CefAppState.TERMINATED) {
+                    MCEF.getLogger().warn("CEF shutdown timed out before native destruction completed");
+                }
+            }
+            if (app == null || app.getHandle().getState() == CefAppState.TERMINATED) {
+                app = null;
+                LIFECYCLE.markTerminated();
+            }
+        }
+    }
+
+    /**
+     * Pumps the CEF message loop until native destruction finishes or the shutdown budget elapses.
+     * CEF requires the loop to keep spinning while it tears itself down.
+     */
+    private static void awaitCefTermination(CefApp app) {
+        long deadline = System.nanoTime() + SHUTDOWN_TIMEOUT_NANOS;
+        while (app.getState() != CefAppState.TERMINATED && System.nanoTime() < deadline) {
+            app.N_DoMessageLoopWork();
+            try {
+                Thread.sleep(SHUTDOWN_PUMP_INTERVAL_MS);
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+    }
+
+    public static void pumpMessageLoop() {
+        synchronized (NATIVE_LOCK) {
+            if (nativeThread != Thread.currentThread()) {
+                return;
+            }
+            MCEFLifecycle.State state = getLifecycleState();
+            if (state != MCEFLifecycle.State.INITIALIZED
+                    && state != MCEFLifecycle.State.SHUTTING_DOWN) {
+                return;
+            }
+            MCEFApp currentApp = app;
+            if (currentApp == null) {
+                return;
+            }
+            CefAppState cefState = currentApp.getHandle().getState();
+            if (cefState == CefAppState.TERMINATED) {
+                if (state == MCEFLifecycle.State.SHUTTING_DOWN) {
+                    LIFECYCLE.markTerminated();
+                    app = null;
+                }
+                return;
+            }
+            currentApp.getHandle().N_DoMessageLoopWork();
+            if (state == MCEFLifecycle.State.SHUTTING_DOWN
+                    && currentApp.getHandle().getState() == CefAppState.TERMINATED) {
+                LIFECYCLE.markTerminated();
+                app = null;
+            }
         }
     }
 
@@ -207,8 +304,38 @@ public final class MCEF {
      * Check if MCEF has been initialized, throws a {@link RuntimeException} if not.
      */
     private static void assertInitialized() {
-        if (!isInitialized())
-            throw new RuntimeException("Chromium Embedded Framework was never initialized.");
+        if (IN_ASSERTION.get()) {
+            return; // Prevent recursive assertions
+        }
+        IN_ASSERTION.set(true);
+        try {
+            MCEFLifecycle.State state = getLifecycleState();
+            if (state == MCEFLifecycle.State.INITIALIZED) {
+                return;
+            }
+            Throwable error = LIFECYCLE.getInitializationError();
+            String message = "Chromium Embedded Framework is not initialized (state: " + state + ")";
+            if (error != null) {
+                throw new RuntimeException(message, error);
+            }
+            throw new RuntimeException(message);
+        } finally {
+            IN_ASSERTION.set(false);
+        }
+    }
+
+    private static void cleanupFailedInitialization() {
+        if (browserPool != null) {
+            try {
+                browserPool.shutdown();
+            } catch (RuntimeException | LinkageError error) {
+                MCEF.getLogger().error("Could not shut down browser pool after CEF initialization failure", error);
+            }
+            browserPool = null;
+        }
+        client = null;
+        app = null;
+        CefUtil.shutdown();
     }
 
     /**
@@ -218,43 +345,7 @@ public final class MCEF {
      * @throws IOException
      */
     public static String getJavaCefCommit() throws IOException {
-        // First check system property
-        if (System.getProperty("mcef.java.cef.commit") != null) {
-            return System.getProperty("mcef.java.cef.commit");
-        }
-
-        // Try to get from resources (if loading from a jar)
-        Enumeration<URL> resources = MCEF.class.getClassLoader().getResources("META-INF/MANIFEST.MF");
-        Map<String, String> commits = new HashMap<>(1);
-        resources.asIterator().forEachRemaining(resource -> {
-            Properties properties = new Properties();
-            try {
-                properties.load(resource.openStream());
-                if (properties.containsKey("java-cef-commit")) {
-                    commits.put(resource.getFile(), properties.getProperty("java-cef-commit"));
-                }
-            } catch (IOException e) {
-                e.printStackTrace();
-            }
-        });
-
-        if (!commits.isEmpty()) {
-            return commits.get(commits.keySet().stream().toList().get(0));
-        }
-
-        // Try to get from the git submodule (if loading from development environment)
-        ProcessBuilder processBuilder = new ProcessBuilder("git", "submodule", "status", "common/java-cef");
-        processBuilder.directory(new File("../../"));
-        Process process = processBuilder.start();
-
-        BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
-        String line;
-        while ((line = reader.readLine()) != null) {
-            String[] parts = line.trim().split(" ");
-            return parts[0].replace("+", "");
-        }
-
-        return null;
+        return JcefCommitResolver.resolve();
     }
 
     /**

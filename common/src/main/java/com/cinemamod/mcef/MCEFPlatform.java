@@ -30,6 +30,19 @@ public enum MCEFPlatform {
     MACOS_AMD64,
     MACOS_ARM64;
 
+    private enum OsFamily {
+        LINUX,
+        WINDOWS,
+        MACOS,
+        UNKNOWN
+    }
+
+    private enum Architecture {
+        AMD64,
+        ARM64,
+        UNKNOWN
+    }
+
     public String getNormalizedName() {
         return name().toLowerCase(Locale.US);
     }
@@ -47,29 +60,52 @@ public enum MCEFPlatform {
     }
 
     public static MCEFPlatform getPlatform() {
-        String os = System.getProperty("os.name").toLowerCase(Locale.US);
-        String arch = System.getProperty("os.arch").toLowerCase(Locale.US);
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.US);
+        String arch = System.getProperty("os.arch", "").toLowerCase(Locale.US);
 
+        return switch (architecture(arch)) {
+            case AMD64 -> switch (osFamily(os)) {
+                case LINUX -> LINUX_AMD64;
+                case WINDOWS -> WINDOWS_AMD64;
+                case MACOS -> MACOS_AMD64;
+                case UNKNOWN -> throw unsupported(os, arch);
+            };
+            case ARM64 -> switch (osFamily(os)) {
+                case LINUX -> LINUX_ARM64;
+                case WINDOWS -> WINDOWS_ARM64;
+                case MACOS -> MACOS_ARM64;
+                case UNKNOWN -> throw unsupported(os, arch);
+            };
+            case UNKNOWN -> throw unsupported(os, arch);
+        };
+    }
+
+    private static OsFamily osFamily(String os) {
         if (os.startsWith("linux")) {
-            if (arch.equals("amd64")) {
-                return LINUX_AMD64;
-            } else if (arch.equals("aarch64")) {
-                return LINUX_ARM64;
-            }
-        } else if (os.startsWith("windows")) {
-            if (arch.equals("amd64")) {
-                return WINDOWS_AMD64;
-            } else if (arch.equals("aarch64")) {
-                return WINDOWS_ARM64;
-            }
-        } else if (os.startsWith("mac os x")) {
-            if (arch.equals("x86_64")) {
-                return MACOS_AMD64;
-            } else if (arch.equals("aarch64")) {
-                return MACOS_ARM64;
-            }
+            return OsFamily.LINUX;
         }
+        if (os.startsWith("windows")) {
+            return OsFamily.WINDOWS;
+        }
+        if (os.startsWith("mac os x") || os.startsWith("macos")) {
+            return OsFamily.MACOS;
+        }
+        return OsFamily.UNKNOWN;
+    }
 
-        throw new RuntimeException("Unsupported platform: " + os + " " + arch);
+    /**
+     * Resolves the JVM architecture, accepting the aliases different JVM builds report for the same
+     * architecture (e.g. {@code x86_64} on some Linux and all macOS builds vs. {@code amd64}).
+     */
+    private static Architecture architecture(String arch) {
+        return switch (arch) {
+            case "amd64", "x86_64", "x86-64" -> Architecture.AMD64;
+            case "aarch64", "arm64" -> Architecture.ARM64;
+            default -> Architecture.UNKNOWN;
+        };
+    }
+
+    private static RuntimeException unsupported(String os, String arch) {
+        return new IllegalStateException("Unsupported platform: " + os + " " + arch);
     }
 }

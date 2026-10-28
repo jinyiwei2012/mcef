@@ -33,7 +33,6 @@ import org.cef.event.CefMouseWheelEvent;
 import org.cef.misc.CefCursorType;
 import org.lwjgl.glfw.GLFW;
 import org.lwjgl.system.MemoryUtil;
-import org.lwjgl.system.libc.LibCString;
 
 import java.awt.*;
 import java.nio.ByteBuffer;
@@ -47,6 +46,14 @@ import static org.lwjgl.opengl.GL11.*;
  * browser control shortcuts, cursor handling, drag & drop support.
  */
 public class MCEFBrowser extends CefBrowserOsr {
+    /** Chromium accepts a zoom level in the range [-MIN_ZOOM_LEVEL, MAX_ZOOM_LEVEL]. */
+    private static final int MAX_ZOOM_LEVEL = 9;
+    private static final long ZOOM_STEP = 1;
+
+    /**
+     * Number of lines scrolled per mouse-wheel notch on platforms without smooth-scroll support.
+     */
+    private static final double WHEEL_SCROLL_MULTIPLIER = 3;
     /**
      * The renderer for the browser.
      */
@@ -148,76 +155,131 @@ public class MCEFBrowser extends CefBrowserOsr {
         if (dirtyRects.length == 0)
             return;
 
-        if (!popup) {
-            if (lastWidth != width || lastHeight != height) {
-                lastWidth = width;
-                lastHeight = height;
-                // upload full texture
-                // this also sets up the texture size and creates the texture
-                renderer.onPaint(buffer, width, height);
-            } else {
-                if (renderer.getTextureID() == 0) return;
-                RenderSystem.bindTexture(renderer.getTextureID());
-                RenderSystem.pixelStore(GL_UNPACK_ROW_LENGTH, width);
-                for (Rectangle dirtyRect : dirtyRects) {
-                    GlStateManager._pixelStore(GL_UNPACK_SKIP_PIXELS, dirtyRect.x);
-                    GlStateManager._pixelStore(GL_UNPACK_SKIP_ROWS, dirtyRect.y);
-                    renderer.onPaint(buffer, dirtyRect.x, dirtyRect.y, dirtyRect.width, dirtyRect.height);
-                }
-                if ((popupDrawn || showPopup) && popupSize != null) {
-                    // interpret where the popup was as a dirty rect
-                    if (!showPopup) {
-                        // if the popup is not visible, just draw the contents of the buffer
-                        GlStateManager._pixelStore(GL_UNPACK_SKIP_PIXELS, popupSize.width);
-                        GlStateManager._pixelStore(GL_UNPACK_SKIP_ROWS, popupSize.height);
-                        renderer.onPaint(buffer, popupSize.x, popupSize.y, popupSize.width, popupSize.height);
-                        popupGraphics = null;
-                        popupSize = null;
-                    } else if (popupDrawn) {
-                        // else, a use copy of the popup graphics, as it needs to remain visible
-                        // and for some reason that I do not for the life of me understand, chromium does not seem to keep this data in memory outside of the paint loop, meaning it has to be copied around, which wastes performance
-                        RenderSystem.pixelStore(GL_UNPACK_ROW_LENGTH, popupSize.width);
-                        GlStateManager._pixelStore(GL_UNPACK_SKIP_PIXELS, 0);
-                        GlStateManager._pixelStore(GL_UNPACK_SKIP_ROWS, 0);
-                        renderer.onPaint(popupGraphics, popupSize.x, popupSize.y, popupSize.width, popupSize.height);
-                    }
-                }
-            }
+        if (popup) {
+            paintPopup(dirtyRects, buffer);
         } else {
-            if (renderer.getTextureID() == 0) return;
-            RenderSystem.bindTexture(renderer.getTextureID());
-            int start = buffer.capacity();
-            int end = 0;
-            for (Rectangle dirtyRect : dirtyRects) {
-                RenderSystem.pixelStore(GL_UNPACK_ROW_LENGTH, popupSize.width);
-                GlStateManager._pixelStore(GL_UNPACK_SKIP_PIXELS, dirtyRect.x);
-                GlStateManager._pixelStore(GL_UNPACK_SKIP_ROWS, dirtyRect.y);
-                renderer.onPaint(buffer, popupSize.x + dirtyRect.x, popupSize.y + dirtyRect.y, dirtyRect.width, dirtyRect.height);
-
-                int rectStart = (dirtyRect.x + ((dirtyRect.y) * popupSize.width)) << 2;
-                if (rectStart < start) start = rectStart;
-
-                int rectEnd = ((dirtyRect.x + dirtyRect.width) + ((dirtyRect.y + popupSize.height) * dirtyRect.width)) << 2;
-                if (rectEnd > end) end = rectEnd;
-            }
-            if (start < 0) start = 0;
-            if (end > buffer.capacity()) end = buffer.capacity();
-
-            if (end > start) {
-                // TODO: check if it's more performant to go for row-wise copies or if it's better to just copy the updated region
-                if (this.popupGraphics != null) {
-                    long addrFrom = MemoryUtil.memAddress(buffer);
-                    long addrTo = MemoryUtil.memAddress(popupGraphics);
-                    MemoryUtil.memCopy(
-                            addrFrom + start,
-                            addrTo + start,
-                            (end - start)
-                    );
-                }
-            }
-
-            popupDrawn = true;
+            paintView(dirtyRects, buffer, width, height);
         }
+    }
+
+    /**
+     * Uploads a view paint to the renderer texture.
+     * <p>
+     * Popup pixels live in the same texture, so a view paint also has to put them back on top of the
+     * freshly uploaded regions (or restore the view pixels they used to cover).
+     */
+    private void paintView(Rectangle[] dirtyRects, ByteBuffer buffer, int width, int height) {
+        if (lastWidth != width || lastHeight != height) {
+            lastWidth = width;
+            lastHeight = height;
+            // upload full texture
+            // this also sets up the texture size and creates the texture
+            try {
+                renderer.onPaint(buffer, width, height);
+            } finally {
+                resetUnpackRegion();
+            }
+            return;
+        }
+
+        if (renderer.getTextureID() == 0) return;
+        RenderSystem.bindTexture(renderer.getTextureID());
+        try {
+            for (Rectangle dirtyRect : dirtyRects) {
+                selectUnpackRegion(width, dirtyRect.x, dirtyRect.y);
+                renderer.onPaint(buffer, dirtyRect.x, dirtyRect.y, dirtyRect.width, dirtyRect.height);
+            }
+            paintPopupArea(buffer, width);
+        } finally {
+            resetUnpackRegion();
+        }
+    }
+
+    /**
+     * Blits the cached popup pixels over the view texture, or restores the view pixels the popup used
+     * to cover once it has been closed.
+     */
+    private void paintPopupArea(ByteBuffer viewBuffer, int viewWidth) {
+        if (popupSize == null) {
+            return;
+        }
+        if (!showPopup) {
+            // The popup is gone. Nothing had to be cached: the view buffer still holds whatever the
+            // popup was covering, so that region can be painted straight from it.
+            selectUnpackRegion(viewWidth, popupSize.x, popupSize.y);
+            renderer.onPaint(viewBuffer, popupSize.x, popupSize.y, popupSize.width, popupSize.height);
+            popupGraphics = null;
+            popupSize = null;
+        } else if (popupDrawn && popupGraphics != null) {
+            // Chromium does not keep this data in memory outside of the paint loop, so it has to be
+            // copied around, which wastes performance
+            selectUnpackRegion(popupSize.width, 0, 0);
+            renderer.onPaint(popupGraphics, popupSize.x, popupSize.y, popupSize.width, popupSize.height);
+        }
+    }
+
+    /** Uploads a popup paint and keeps a copy of its pixels for the following view paints. */
+    private void paintPopup(Rectangle[] dirtyRects, ByteBuffer buffer) {
+        if (renderer.getTextureID() == 0) return;
+        // A popup paint can arrive before onPopupSize(), and then there is nowhere to blit it.
+        if (popupSize == null) return;
+
+        RenderSystem.bindTexture(renderer.getTextureID());
+        int copyStart = buffer.capacity();
+        int copyEnd = 0;
+        try {
+            for (Rectangle dirtyRect : dirtyRects) {
+                selectUnpackRegion(popupSize.width, dirtyRect.x, dirtyRect.y);
+                renderer.onPaint(buffer, popupSize.x + dirtyRect.x, popupSize.y + dirtyRect.y,
+                        dirtyRect.width, dirtyRect.height);
+
+                int regionStart = bufferOffset(dirtyRect.x, dirtyRect.y, popupSize.width);
+                if (regionStart < copyStart) copyStart = regionStart;
+
+                int regionEnd = bufferOffset(dirtyRect.x + dirtyRect.width, dirtyRect.y + dirtyRect.height,
+                        popupSize.width);
+                if (regionEnd > copyEnd) copyEnd = regionEnd;
+            }
+        } finally {
+            resetUnpackRegion();
+        }
+
+        copyPopupPixels(buffer, copyStart, copyEnd);
+        popupDrawn = true;
+    }
+
+    /** Copies the freshly painted popup pixels out of the CEF paint buffer into {@link #popupGraphics}. */
+    private void copyPopupPixels(ByteBuffer buffer, int regionStart, int regionEnd) {
+        if (popupGraphics == null || regionEnd <= regionStart) {
+            return;
+        }
+        int start = Math.max(regionStart, 0);
+        int end = Math.min(regionEnd, Math.min(buffer.capacity(), popupGraphics.capacity()));
+        if (end <= start) {
+            return;
+        }
+        MemoryUtil.memCopy(
+                MemoryUtil.memAddress(buffer) + start,
+                MemoryUtil.memAddress(popupGraphics) + start,
+                end - start
+        );
+    }
+
+    /** Byte offset of a pixel inside an RGBA paint buffer with the given row length. */
+    private static int bufferOffset(int x, int y, int rowLength) {
+        return (y * rowLength + x) << 2;
+    }
+
+    /** Selects the sub-rectangle of the unpack buffer that the next texture upload must read. */
+    private static void selectUnpackRegion(int rowLength, int skipPixels, int skipRows) {
+        RenderSystem.pixelStore(GL_UNPACK_ROW_LENGTH, rowLength);
+        GlStateManager._pixelStore(GL_UNPACK_SKIP_PIXELS, skipPixels);
+        GlStateManager._pixelStore(GL_UNPACK_SKIP_ROWS, skipRows);
+    }
+
+    /** Restores the unpack state everyone else expects, because it is global GL state. */
+    private static void resetUnpackRegion() {
+        selectUnpackRegion(0, 0, 0);
     }
 
     public void resize(int width, int height) {
@@ -226,31 +288,79 @@ public class MCEFBrowser extends CefBrowserOsr {
     }
 
     // Inputs
-    public void sendKeyPress(int keyCode, long scanCode, int modifiers) {
-        if (browserControls) {
-            if (modifiers == GLFW_MOD_CONTROL) {
-                if (keyCode == GLFW_KEY_R) {
+
+    /** Returns {@code true} when the key carries a browser-control shortcut (without performing it). */
+    private boolean isBrowserControlKey(int keyCode, int modifiers) {
+        if (!browserControls) {
+            return false;
+        }
+        if (modifiers == GLFW_MOD_CONTROL) {
+            return keyCode == GLFW_KEY_R
+                    || keyCode == GLFW_KEY_EQUAL
+                    || keyCode == GLFW_KEY_MINUS
+                    || keyCode == GLFW_KEY_0;
+        }
+        if (modifiers == GLFW_MOD_ALT) {
+            return keyCode == GLFW_KEY_LEFT || keyCode == GLFW_KEY_RIGHT;
+        }
+        return false;
+    }
+
+    /**
+     * Applies the browser-control shortcut bound to the given key, if any.
+     *
+     * @return {@code true} when a shortcut consumed the key, meaning the key must not be forwarded to CEF
+     */
+    private boolean handleBrowserControlKey(int keyCode, int modifiers) {
+        if (!browserControls) {
+            return false;
+        }
+        if (modifiers == GLFW_MOD_CONTROL) {
+            switch (keyCode) {
+                case GLFW_KEY_R:
                     reload();
-                    return;
-                } else if (keyCode == GLFW_KEY_EQUAL) {
-                    if (getZoomLevel() < 9) setZoomLevel(getZoomLevel() + 1);
-                    return;
-                } else if (keyCode == GLFW_KEY_MINUS) {
-                    if (getZoomLevel() > -9) setZoomLevel(getZoomLevel() - 1);
-                    return;
-                } else if (keyCode == GLFW_KEY_0) {
+                    return true;
+                case GLFW_KEY_EQUAL:
+                    if (getZoomLevel() < MAX_ZOOM_LEVEL) {
+                        setZoomLevel(getZoomLevel() + ZOOM_STEP);
+                    }
+                    return true;
+                case GLFW_KEY_MINUS:
+                    if (getZoomLevel() > -MAX_ZOOM_LEVEL) {
+                        setZoomLevel(getZoomLevel() - ZOOM_STEP);
+                    }
+                    return true;
+                case GLFW_KEY_0:
                     setZoomLevel(0);
-                    return;
-                }
-            } else if (modifiers == GLFW_MOD_ALT) {
-                if (keyCode == GLFW_KEY_LEFT && canGoBack()) {
-                    goBack();
-                    return;
-                } else if (keyCode == GLFW_KEY_RIGHT && canGoForward()) {
-                    goForward();
-                    return;
-                }
+                    return true;
+                default:
+                    return false;
             }
+        }
+        if (modifiers == GLFW_MOD_ALT) {
+            switch (keyCode) {
+                case GLFW_KEY_LEFT:
+                    if (canGoBack()) {
+                        goBack();
+                        return true;
+                    }
+                    return false;
+                case GLFW_KEY_RIGHT:
+                    if (canGoForward()) {
+                        goForward();
+                        return true;
+                    }
+                    return false;
+                default:
+                    return false;
+            }
+        }
+        return false;
+    }
+
+    public void sendKeyPress(int keyCode, long scanCode, int modifiers) {
+        if (handleBrowserControlKey(keyCode, modifiers)) {
+            return;
         }
 
         CefKeyEvent e = new CefKeyEvent(CefKeyEvent.KEY_PRESS, keyCode, (char) keyCode, modifiers);
@@ -259,16 +369,9 @@ public class MCEFBrowser extends CefBrowserOsr {
     }
 
     public void sendKeyRelease(int keyCode, long scanCode, int modifiers) {
-        if (browserControls) {
-            if (modifiers == GLFW_MOD_CONTROL) {
-                if (keyCode == GLFW_KEY_R) return;
-                else if (keyCode == GLFW_KEY_EQUAL) return;
-                else if (keyCode == GLFW_KEY_MINUS) return;
-                else if (keyCode == GLFW_KEY_0) return;
-            } else if (modifiers == GLFW_MOD_ALT) {
-                if (keyCode == GLFW_KEY_LEFT && canGoBack()) return;
-                else if (keyCode == GLFW_KEY_RIGHT && canGoForward()) return;
-            }
+        // Shortcuts fire on press only; swallowing their release keeps CEF from seeing a lone key-up.
+        if (isBrowserControlKey(keyCode, modifiers)) {
+            return;
         }
 
         CefKeyEvent e = new CefKeyEvent(CefKeyEvent.KEY_RELEASE, keyCode, (char) keyCode, modifiers);
@@ -277,16 +380,9 @@ public class MCEFBrowser extends CefBrowserOsr {
     }
 
     public void sendKeyTyped(char c, int modifiers) {
-        if (browserControls) {
-            if (modifiers == GLFW_MOD_CONTROL) {
-                if ((int) c == GLFW_KEY_R) return;
-                else if ((int) c == GLFW_KEY_EQUAL) return;
-                else if ((int) c == GLFW_KEY_MINUS) return;
-                else if ((int) c == GLFW_KEY_0) return;
-            } else if (modifiers == GLFW_MOD_ALT) {
-                if ((int) c == GLFW_KEY_LEFT && canGoBack()) return;
-                else if ((int) c == GLFW_KEY_RIGHT && canGoForward()) return;
-            }
+        // Typed characters mirror the shortcut keys; the press already performed the action.
+        if (isBrowserControlKey(c, modifiers)) {
+            return;
         }
 
         CefKeyEvent e = new CefKeyEvent(CefKeyEvent.KEY_TYPE, c, c, modifiers);
@@ -341,8 +437,8 @@ public class MCEFBrowser extends CefBrowserOsr {
         if (browserControls) {
             if ((modifiers & GLFW_MOD_CONTROL) != 0) {
                 if (amount > 0) {
-                    if (getZoomLevel() < 9) setZoomLevel(getZoomLevel() + 1);
-                } else if (getZoomLevel() > -9) setZoomLevel(getZoomLevel() - 1);
+                    if (getZoomLevel() < MAX_ZOOM_LEVEL) setZoomLevel(getZoomLevel() + ZOOM_STEP);
+                } else if (getZoomLevel() > -MAX_ZOOM_LEVEL) setZoomLevel(getZoomLevel() - ZOOM_STEP);
                 return;
             }
         }
@@ -357,7 +453,7 @@ public class MCEFBrowser extends CefBrowserOsr {
             }
 
             // This feels about equivalent to chromium with smooth scrolling disabled -ds58
-            amount = amount * 3;
+            amount = amount * WHEEL_SCROLL_MULTIPLIER;
         }
 
         CefMouseWheelEvent e = new CefMouseWheelEvent(CefMouseWheelEvent.WHEEL_UNIT_SCROLL, mouseX, mouseY, amount, modifiers);

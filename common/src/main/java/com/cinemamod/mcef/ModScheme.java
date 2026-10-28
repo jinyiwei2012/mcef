@@ -35,16 +35,20 @@ import java.util.Locale;
 
 // https://github.com/CinemaMod/mcef/blob/master-1.19.2/src/main/java/net/montoyo/mcef/example/ModScheme.java
 public class ModScheme implements CefResourceHandler {
+    private static final Logger LOGGER = LogUtils.getLogger();
+    private static final int STATUS_OK = 200;
+    private static final int STATUS_NOT_FOUND = 404;
+
     private String contentType = null;
     private InputStream is = null;
+    private int status = STATUS_OK;
+    private String statusText = "OK";
 
     private final String url;
 
     public ModScheme(String url) {
         this.url = url;
     }
-
-    private static final Logger LOGGER = LogUtils.getLogger();
 
     @Override
     public boolean processRequest(CefRequest cefRequest, CefCallback cefCallback) {
@@ -60,7 +64,7 @@ public class ModScheme implements CefResourceHandler {
         String loc = removeSlashes(url.substring(pos + 1));
 
         if (mod.length() <= 0 || loc.length() <= 0 || mod.charAt(0) == '.' || loc.charAt(0) == '.') {
-            LOGGER.warn("Invalid URL " + url);
+            LOGGER.warn("Invalid URL: {}", url);
             cefCallback.cancel();
             return false;
         }
@@ -69,15 +73,20 @@ public class ModScheme implements CefResourceHandler {
 //        is = ModList.get().getModContainerById(mod).get().getMod().getClass().getResourceAsStream("/assets/" + mod.toLowerCase(Locale.US) + "/html/" + loc.toLowerCase());
         is = ModScheme.class.getClassLoader().getResourceAsStream("/assets/" + mod.toLowerCase(Locale.US) + "/html/" + loc.toLowerCase(Locale.US));
         if (is == null) {
-            LOGGER.warn("Resource " + url + " NOT found!");
-            cefCallback.cancel();
-            return false; // TODO: 404?
+            // Answering with a real 404 keeps the request "handled", so the page can react to the
+            // missing resource instead of seeing a failed navigation.
+            LOGGER.warn("Resource not found: {}", url);
+            status = STATUS_NOT_FOUND;
+            statusText = "Not Found";
+            cefCallback.Continue();
+            return true;
         }
 
         contentType = null;
         pos = loc.lastIndexOf('.');
-        if (pos >= 0 && pos < loc.length() - 2)
+        if (pos >= 0 && pos < loc.length() - 1) {
             contentType = MIMEUtil.mimeFromExtension(loc.substring(pos + 1));
+        }
 
         cefCallback.Continue();
         return true;
@@ -96,13 +105,19 @@ public class ModScheme implements CefResourceHandler {
         if (contentType != null)
             cefResponse.setMimeType(contentType);
 
-        cefResponse.setStatus(200);
-        cefResponse.setStatusText("OK");
+        cefResponse.setStatus(status);
+        cefResponse.setStatusText(statusText);
         contentLength.set(0);
     }
 
     @Override
     public boolean readResponse(byte[] output, int bytesToRead, IntRef bytesRead, CefCallback cefCallback) {
+        if (is == null) {
+            // Nothing to stream: the response is empty (e.g. the 404 above).
+            bytesRead.set(0);
+            return false;
+        }
+
         try {
             int ret = is.read(output, 0, bytesToRead);
             if (ret <= 0) {
@@ -116,10 +131,10 @@ public class ModScheme implements CefResourceHandler {
             bytesRead.set(ret);
             return true;
         } catch (IOException e) {
-            e.printStackTrace();
+            LOGGER.error("Failed to read response for URL: {}", url, e);
             // attempt to close the stream if possible
             try {
-                is.close();
+                if (is != null) is.close();
             } catch (Throwable ignored) {
             }
 
@@ -131,7 +146,7 @@ public class ModScheme implements CefResourceHandler {
     public void cancel() {
         // attempt to free resources, just incase
         try {
-            is.close();
+            if (is != null) is.close();
         } catch (Throwable ignored) {
         }
     }

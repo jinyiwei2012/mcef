@@ -73,6 +73,7 @@ sourceSets {
     }
 
     test {
+        compileClasspath += jcef.output
         runtimeClasspath += jcef.output
     }
 }

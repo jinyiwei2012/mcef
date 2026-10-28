@@ -24,6 +24,24 @@ import org.cef.callback.CefDragData;
 import org.cef.misc.CefCursorType;
 
 public class MCEFDragContext {
+    /**
+     * Drag operation flags as defined by
+     * <a href="https://magpcss.org/ceforum/apidocs3/projects/(default)/cef_drag_operations_mask_t.html">
+     * cef_drag_operations_mask_t</a>. The value CEF reports is a mask, so an operation can combine
+     * several of these flags.
+     */
+    public static final int DRAG_OPERATION_NONE = 0;
+    /** Drop as a copy of the dragged data. */
+    public static final int DRAG_OPERATION_COPY = 1;
+    /** Drop as a link/reference to the dragged data. */
+    public static final int DRAG_OPERATION_LINK = 1 << 1;
+    /** Move the dragged data. */
+    public static final int DRAG_OPERATION_MOVE = 1 << 4;
+    /** Delete the dragged data. */
+    public static final int DRAG_OPERATION_DELETE = 1 << 5;
+    /** Every operation is allowed; CEF reports this as {@code 0xFFFFFFFF}, i.e. all bits set. */
+    public static final int DRAG_OPERATION_EVERY = ~0;
+
     private CefDragData dragData = null;
     private int dragMask = 0;
     private int cursorOverride = -1;
@@ -75,7 +93,7 @@ public class MCEFDragContext {
     /**
      * Gets the allowed operation mask for this drag event
      *
-     * @return -1 for any, 0 for none, 1 for copy (TODO: others)
+     * @return a combination of the {@code DRAG_OPERATION_*} flags
      */
     public int getMask() {
         return dragMask;
@@ -96,33 +114,48 @@ public class MCEFDragContext {
     }
 
     public void stopDragging() {
-        dragData.dispose();
-        dragData = null;
+        if (dragData != null) {
+            dragData.dispose();
+            dragData = null;
+        }
         dragMask = 0;
         cursorOverride = -1;
     }
 
+    /**
+     * Updates the cursor that the current drag operation would end with.
+     *
+     * @param operation the drag operation mask CEF reported
+     * @return whether the drag cursor changed to a cursor that should be applied
+     */
     public boolean updateCursor(int operation) {
         if (dragData == null) return false;
 
         int currentOverride = cursorOverride;
-
-        switch (operation) {
-            case 0:
-                cursorOverride = CefCursorType.NO_DROP.ordinal();
-                break;
-            case 1:
-                cursorOverride = CefCursorType.COPY.ordinal();
-                break;
-            // TODO: this is a guess, based off https://magpcss.org/ceforum/apidocs3/projects/(default)/cef_drag_operations_mask_t.html
-            // not sure if it's correct
-            case 16:
-                cursorOverride = CefCursorType.MOVE.ordinal();
-                break;
-            default: // TODO: I'm not sure of the numbers for these
-                cursorOverride = -1;
-        }
-
+        cursorOverride = cursorForOperation(operation);
         return currentOverride != cursorOverride && cursorOverride != -1;
+    }
+
+    /**
+     * Maps a drag operation mask to the cursor that represents it. A move wins over a copy because
+     * dropping the data is what the user ends up doing in both cases.
+     */
+    static int cursorForOperation(int operation) {
+        if (operation == DRAG_OPERATION_NONE) {
+            return CefCursorType.NO_DROP.ordinal();
+        }
+        if ((operation & DRAG_OPERATION_MOVE) != 0) {
+            return CefCursorType.MOVE.ordinal();
+        }
+        if ((operation & DRAG_OPERATION_COPY) != 0) {
+            return CefCursorType.COPY.ordinal();
+        }
+        if ((operation & DRAG_OPERATION_LINK) != 0) {
+            return CefCursorType.ALIAS.ordinal();
+        }
+        if ((operation & DRAG_OPERATION_DELETE) != 0) {
+            return CefCursorType.NO_DROP.ordinal();
+        }
+        return -1;
     }
 }

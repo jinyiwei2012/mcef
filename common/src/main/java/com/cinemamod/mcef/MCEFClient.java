@@ -35,17 +35,22 @@ import org.cef.misc.DataPointer;
 import org.cef.network.CefRequest;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /**
- * A wrapper around {@link CefClient}
+ * A wrapper around {@link CefClient}.
+ *
+ * <p>CEF only keeps a single handler per handler interface, so this class registers itself as that
+ * single handler and fans every event out to the additional handlers registered by callers. All
+ * handlers of one interface receive each event in registration order.
  */
 public class MCEFClient implements CefLoadHandler, CefContextMenuHandler, CefDisplayHandler, CefAudioHandler {
     private final CefClient handle;
-    private final List<CefLoadHandler> loadHandlers = new ArrayList<>();
-    private final List<CefContextMenuHandler> contextMenuHandlers = new ArrayList<>();
-    private final List<CefDisplayHandler> displayHandlers = new ArrayList<>();
-    private final List<CefAudioHandler> audioHandlers = new ArrayList<>();
+    private final Map<Class<?>, List<?>> handlersByType = new HashMap<>();
 
     public MCEFClient(CefClient cefClient) {
         handle = cefClient;
@@ -59,138 +64,147 @@ public class MCEFClient implements CefLoadHandler, CefContextMenuHandler, CefDis
         return handle;
     }
 
+    /**
+     * Registers a handler for the given CEF handler interface, e.g.
+     * {@code addHandler(CefLoadHandler.class, handler)}.
+     */
+    public <H> void addHandler(Class<H> handlerType, H handler) {
+        handlersOf(handlerType).add(handler);
+    }
+
     public void addLoadHandler(CefLoadHandler handler) {
-        loadHandlers.add(handler);
+        addHandler(CefLoadHandler.class, handler);
+    }
+
+    public void addContextMenuHandler(CefContextMenuHandler handler) {
+        addHandler(CefContextMenuHandler.class, handler);
+    }
+
+    public void addDisplayHandler(CefDisplayHandler handler) {
+        addHandler(CefDisplayHandler.class, handler);
+    }
+
+    public void addAudioHandler(CefAudioHandler handler) {
+        addHandler(CefAudioHandler.class, handler);
+    }
+
+    @SuppressWarnings("unchecked")
+    private <H> List<H> handlersOf(Class<H> handlerType) {
+        // Only addHandler writes to this map, so every value is a list of the keyed handler type.
+        return (List<H>) handlersByType.computeIfAbsent(handlerType, type -> new ArrayList<>());
+    }
+
+    private <H> void dispatch(Class<H> handlerType, Consumer<H> event) {
+        for (H handler : handlersOf(handlerType)) {
+            event.accept(handler);
+        }
+    }
+
+    /** Forwards a cancellable event and reports whether any handler consumed it. */
+    private <H> boolean dispatchCancellable(Class<H> handlerType, Predicate<H> event) {
+        for (H handler : handlersOf(handlerType)) {
+            if (event.test(handler)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override
     public void onLoadingStateChange(CefBrowser browser, boolean isLoading, boolean canGoBack, boolean canGoForward) {
-        for (CefLoadHandler loadHandler : loadHandlers)
-            loadHandler.onLoadingStateChange(browser, isLoading, canGoBack, canGoForward);
+        dispatch(CefLoadHandler.class,
+                handler -> handler.onLoadingStateChange(browser, isLoading, canGoBack, canGoForward));
     }
 
     @Override
     public void onLoadStart(CefBrowser browser, CefFrame frame, CefRequest.TransitionType transitionType) {
-        for (CefLoadHandler loadHandler : loadHandlers) loadHandler.onLoadStart(browser, frame, transitionType);
+        dispatch(CefLoadHandler.class, handler -> handler.onLoadStart(browser, frame, transitionType));
     }
 
     @Override
     public void onLoadEnd(CefBrowser browser, CefFrame frame, int httpStatusCode) {
-        for (CefLoadHandler loadHandler : loadHandlers) loadHandler.onLoadEnd(browser, frame, httpStatusCode);
+        dispatch(CefLoadHandler.class, handler -> handler.onLoadEnd(browser, frame, httpStatusCode));
     }
 
     @Override
     public void onLoadError(CefBrowser browser, CefFrame frame, ErrorCode errorCode, String errorText, String failedUrl) {
-        for (CefLoadHandler loadHandler : loadHandlers)
-            loadHandler.onLoadError(browser, frame, errorCode, errorText, failedUrl);
-    }
-
-    public void addContextMenuHandler(CefContextMenuHandler handler) {
-        contextMenuHandlers.add(handler);
+        dispatch(CefLoadHandler.class,
+                handler -> handler.onLoadError(browser, frame, errorCode, errorText, failedUrl));
     }
 
     @Override
     public void onBeforeContextMenu(CefBrowser browser, CefFrame frame, CefContextMenuParams params, CefMenuModel model) {
-        for (CefContextMenuHandler contextMenuHandler : contextMenuHandlers)
-            contextMenuHandler.onBeforeContextMenu(browser, frame, params, model);
+        dispatch(CefContextMenuHandler.class,
+                handler -> handler.onBeforeContextMenu(browser, frame, params, model));
     }
 
     @Override
-    public boolean onContextMenuCommand(CefBrowser browser, CefFrame frame, CefContextMenuParams params, int commandId, int eventFlags) {
-        for (CefContextMenuHandler contextMenuHandler : contextMenuHandlers)
-            if (contextMenuHandler.onContextMenuCommand(browser, frame, params, commandId, eventFlags))
-                return true;
-        return false;
+    public boolean onContextMenuCommand(CefBrowser browser, CefFrame frame, CefContextMenuParams params,
+                                        int commandId, int eventFlags) {
+        return dispatchCancellable(CefContextMenuHandler.class,
+                handler -> handler.onContextMenuCommand(browser, frame, params, commandId, eventFlags));
     }
 
     @Override
     public void onContextMenuDismissed(CefBrowser browser, CefFrame frame) {
-        for (CefContextMenuHandler contextMenuHandler : contextMenuHandlers)
-            contextMenuHandler.onContextMenuDismissed(browser, frame);
-    }
-
-    public void addDisplayHandler(CefDisplayHandler handler) {
-        displayHandlers.add(handler);
+        dispatch(CefContextMenuHandler.class, handler -> handler.onContextMenuDismissed(browser, frame));
     }
 
     @Override
     public void onAddressChange(CefBrowser browser, CefFrame frame, String url) {
-        for (CefDisplayHandler displayHandler : displayHandlers) displayHandler.onAddressChange(browser, frame, url);
+        dispatch(CefDisplayHandler.class, handler -> handler.onAddressChange(browser, frame, url));
     }
 
     @Override
     public void onTitleChange(CefBrowser browser, String title) {
-        for (CefDisplayHandler displayHandler : displayHandlers) displayHandler.onTitleChange(browser, title);
+        dispatch(CefDisplayHandler.class, handler -> handler.onTitleChange(browser, title));
     }
 
     @Override
     public boolean onTooltip(CefBrowser browser, String text) {
-        for (CefDisplayHandler displayHandler : displayHandlers)
-            if (displayHandler.onTooltip(browser, text))
-                return true;
-        return false;
+        return dispatchCancellable(CefDisplayHandler.class, handler -> handler.onTooltip(browser, text));
     }
 
     @Override
     public void onStatusMessage(CefBrowser browser, String value) {
-        for (CefDisplayHandler displayHandler : displayHandlers) displayHandler.onStatusMessage(browser, value);
+        dispatch(CefDisplayHandler.class, handler -> handler.onStatusMessage(browser, value));
     }
 
     @Override
-    public boolean onConsoleMessage(CefBrowser browser, CefSettings.LogSeverity level, String message, String source, int line) {
-        for (CefDisplayHandler displayHandler : displayHandlers)
-            if (displayHandler.onConsoleMessage(browser, level, message, source, line))
-                return true;
-        return false;
+    public boolean onConsoleMessage(CefBrowser browser, CefSettings.LogSeverity level, String message,
+                                    String source, int line) {
+        return dispatchCancellable(CefDisplayHandler.class,
+                handler -> handler.onConsoleMessage(browser, level, message, source, line));
     }
 
     @Override
     public boolean onCursorChange(CefBrowser browser, int cursorType) {
-        for (CefDisplayHandler displayHandler : displayHandlers)
-            if (displayHandler.onCursorChange(browser, cursorType))
-                return true;
-        return false;
+        return dispatchCancellable(CefDisplayHandler.class, handler -> handler.onCursorChange(browser, cursorType));
     }
-    
-    public void addAudioHandler(CefAudioHandler handler) {
-        audioHandlers.add(handler);
-    }
-    
+
     @Override
     public boolean getAudioParameters(CefBrowser browser, CefAudioParameters params) {
-        for (CefAudioHandler audioHandler : audioHandlers) {
-            if (audioHandler.getAudioParameters(browser, params))
-                return true;
-        }
-        return false;
+        return dispatchCancellable(CefAudioHandler.class, handler -> handler.getAudioParameters(browser, params));
     }
-    
+
     @Override
     public void onAudioStreamStarted(CefBrowser browser, CefAudioParameters params, int channels) {
-        for (CefAudioHandler audioHandler : audioHandlers) {
-            audioHandler.onAudioStreamStarted(browser, params, channels);
-        }
+        dispatch(CefAudioHandler.class, handler -> handler.onAudioStreamStarted(browser, params, channels));
     }
-    
+
     @Override
     public void onAudioStreamPacket(CefBrowser browser, DataPointer data, int frames, long pts) {
-        for (CefAudioHandler audioHandler : audioHandlers) {
-            audioHandler.onAudioStreamPacket(browser, data, frames, pts);
-        }
+        dispatch(CefAudioHandler.class, handler -> handler.onAudioStreamPacket(browser, data, frames, pts));
     }
-    
+
     @Override
     public void onAudioStreamStopped(CefBrowser browser) {
-        for (CefAudioHandler audioHandler : audioHandlers) {
-            audioHandler.onAudioStreamStopped(browser);
-        }
+        dispatch(CefAudioHandler.class, handler -> handler.onAudioStreamStopped(browser));
     }
-    
+
     @Override
     public void onAudioStreamError(CefBrowser browser, String text) {
-        for (CefAudioHandler audioHandler : audioHandlers) {
-            audioHandler.onAudioStreamError(browser, text);
-        }
-        MCEF.getLogger().warn("An audio stream threw an error: " + text);
+        dispatch(CefAudioHandler.class, handler -> handler.onAudioStreamError(browser, text));
+        MCEF.getLogger().warn("An audio stream threw an error: {}", text);
     }
 }

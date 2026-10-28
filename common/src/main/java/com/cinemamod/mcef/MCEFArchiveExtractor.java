@@ -1,0 +1,180 @@
+/*
+ *     MCEF (Minecraft Chromium Embedded Framework)
+ *     Copyright (C) 2023 CinemaMod Group
+ *
+ *     This library is free software; you can redistribute it and/or
+ *     modify it under the terms of the GNU Lesser General Public
+ *     License as published by the Free Software Foundation; either
+ *     version 2.1 of the License, or (at your option) any later version.
+ *
+ *     This library is distributed in the hope that it will be useful,
+ *     but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *     MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ *     Lesser General Public License for more details.
+ *
+ *     You should have received a copy of the GNU Lesser General Public
+ *     License along with this library; if not, write to the Free Software
+ *     Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301
+ *     USA
+ */
+
+package com.cinemamod.mcef;
+
+import com.cinemamod.mcef.internal.MCEFDownloadListener;
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
+import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream;
+
+import java.io.BufferedOutputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/** Extracts java-cef tar.gz archives after validating every entry path. */
+final class MCEFArchiveExtractor {
+    private static final int BUFFER_SIZE = 8192;
+    private static final long MAX_ARCHIVE_BYTES = 2L * 1024 * 1024 * 1024;
+    private static final long MAX_FILE_BYTES = 2L * 1024 * 1024 * 1024;
+    private static final long MAX_EXTRACTED_BYTES = 4L * 1024 * 1024 * 1024;
+    private static final int MAX_ARCHIVE_ENTRIES = 100_000;
+    private static final Pattern WINDOWS_DRIVE_PATTERN = Pattern.compile("^[A-Za-z]:.*");
+
+    private MCEFArchiveExtractor() {
+    }
+
+    static List<MCEFInstalledFile> extractTarGz(Path archive, Path stagingDirectory) throws IOException {
+        return extractTarGz(archive, stagingDirectory, null, false, DownloadLimits.DEFAULT);
+    }
+
+    static List<MCEFInstalledFile> extractTarGz(
+            Path archive, Path stagingDirectory, String expectedPlatform, boolean windowsPlatform,
+            DownloadLimits limits) throws IOException {
+        MCEFDownloadListener.INSTANCE.setTask("Extracting");
+        Files.createDirectory(stagingDirectory);
+        Path normalizedStagingDirectory = stagingDirectory.toAbsolutePath().normalize();
+        List<MCEFInstalledFile> files = new ArrayList<>();
+        Set<String> extractedPaths = new HashSet<>();
+        Set<String> caseFoldedPaths = new HashSet<>();
+        long totalBytes = 0;
+        int entryCount = 0;
+
+        try (InputStream fileInput = Files.newInputStream(archive);
+             GzipCompressorInputStream gzipInput = new GzipCompressorInputStream(fileInput);
+             TarArchiveInputStream tarInput = new TarArchiveInputStream(gzipInput)) {
+            TarArchiveEntry entry;
+            while ((entry = tarInput.getNextTarEntry()) != null) {
+                if (++entryCount > limits.maxEntries()) {
+                    throw new IOException("java-cef archive exceeds " + limits.maxEntries() + " entries");
+                }
+                String entryName = entry.getName();
+                String pathText = entry.isDirectory() && entryName.endsWith("/")
+                        ? entryName.substring(0, entryName.length() - 1) : entryName;
+                validatePortablePath(pathText, windowsPlatform);
+                Path relativePath;
+                try {
+                    relativePath = Path.of(pathText).normalize();
+                } catch (InvalidPathException exception) {
+                    throw new IOException("Invalid path in java-cef archive: " + entryName, exception);
+                }
+                if (relativePath.isAbsolute() || relativePath.getNameCount() == 0
+                        || relativePath.startsWith("..")) {
+                    throw new IOException("Unsafe path in java-cef archive: " + entryName);
+                }
+                if (expectedPlatform != null && !relativePath.getName(0).toString().equals(expectedPlatform)) {
+                    throw new IOException("Archive entry is outside expected platform directory: " + entryName);
+                }
+                Path outputPath = normalizedStagingDirectory.resolve(relativePath).normalize();
+                if (!outputPath.startsWith(normalizedStagingDirectory)) {
+                    throw new IOException("Archive entry escapes staging directory: " + entryName);
+                }
+                if (entry.isSymbolicLink() || entry.isLink()) {
+                    throw new IOException("Links are not allowed in java-cef archive: " + entryName);
+                }
+                String portablePath = toPortablePath(relativePath);
+                if (!extractedPaths.add(portablePath)) {
+                    throw new IOException("Duplicate entry in java-cef archive: " + entryName);
+                }
+                if (windowsPlatform && !caseFoldedPaths.add(portablePath.toLowerCase(Locale.ROOT))) {
+                    throw new IOException("Case-colliding entry in java-cef archive: " + entryName);
+                }
+                if (entry.isDirectory()) {
+                    Files.createDirectories(outputPath);
+                    continue;
+                }
+                if (!entry.isFile()) {
+                    throw new IOException("Unsupported entry in java-cef archive: " + entryName);
+                }
+                if (entry.getSize() < 0 || entry.getSize() > limits.maxFileBytes()
+                        || totalBytes > limits.maxTotalBytes() - entry.getSize()) {
+                    throw new IOException("java-cef archive exceeds extraction size limits at " + entryName);
+                }
+                totalBytes += entry.getSize();
+
+                Files.createDirectories(outputPath.getParent());
+                MessageDigest digest = MCEFSha256.newDigest();
+                long length = 0;
+                try (OutputStream output = new BufferedOutputStream(Files.newOutputStream(outputPath))) {
+                    byte[] buffer = new byte[BUFFER_SIZE];
+                    int count;
+                    while ((count = tarInput.read(buffer)) != -1) {
+                        output.write(buffer, 0, count);
+                        digest.update(buffer, 0, count);
+                        length += count;
+                    }
+                }
+                if (length != entry.getSize()) {
+                    throw new IOException("Truncated archive entry " + entry.getName() + ": expected "
+                            + entry.getSize() + " bytes, extracted " + length);
+                }
+                files.add(new MCEFInstalledFile(portablePath, length, MCEFSha256.toHex(digest.digest())));
+            }
+        }
+        if (files.isEmpty()) {
+            throw new IOException("java-cef archive contains no regular files");
+        }
+        files.sort(Comparator.comparing(MCEFInstalledFile::path));
+        return files;
+    }
+
+    record DownloadLimits(long maxArchiveBytes, long maxFileBytes, long maxTotalBytes, int maxEntries) {
+        static final DownloadLimits DEFAULT = new DownloadLimits(
+                MAX_ARCHIVE_BYTES, MAX_FILE_BYTES, MAX_EXTRACTED_BYTES, MAX_ARCHIVE_ENTRIES);
+    }
+
+    static void validatePortablePath(String path, boolean windowsPlatform) throws IOException {
+        if (path == null || path.isEmpty() || path.startsWith("/") || path.startsWith("\\")
+                || path.startsWith("//") || path.contains("\\") || WINDOWS_DRIVE_PATTERN.matcher(path).matches()) {
+            throw new IOException("Unsafe path in java-cef archive: " + path);
+        }
+        String[] components = path.split("/", -1);
+        for (String component : components) {
+            if (component.isEmpty() || component.equals(".") || component.equals("..")) {
+                throw new IOException("Unsafe path in java-cef archive: " + path);
+            }
+            if (windowsPlatform && (component.matches(".*[<>:\"|?*].*")
+                    || component.endsWith(".") || component.endsWith(" "))) {
+                throw new IOException("Windows-invalid path in java-cef archive: " + path);
+            }
+        }
+    }
+
+    static String toPortablePath(Path path) {
+        return path.toString().replace('\\', '/');
+    }
+
+    static Path portablePath(String path) {
+        return Path.of(path.replace('/', File.separatorChar));
+    }
+}

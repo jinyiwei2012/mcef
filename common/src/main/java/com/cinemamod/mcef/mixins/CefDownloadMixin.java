@@ -22,6 +22,7 @@ package com.cinemamod.mcef.mixins;
 
 import com.cinemamod.mcef.MCEF;
 import com.cinemamod.mcef.MCEFDownloader;
+import com.cinemamod.mcef.MCEFPaths;
 import com.cinemamod.mcef.MCEFPlatform;
 import com.cinemamod.mcef.MCEFSettings;
 import com.cinemamod.mcef.internal.MCEFDownloadListener;
@@ -32,8 +33,9 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 /**
  * <p>
@@ -49,30 +51,23 @@ import java.io.IOException;
 public class CefDownloadMixin {
     @Unique
     private static void setupLibraryPath() throws IOException {
-        final File mcefLibrariesDir;
+        Path mcefLibrariesDir = MCEFPaths.librariesDirectory();
+        Files.createDirectories(mcefLibrariesDir);
 
-        // Check for development environment
-        // TODO: handle eclipse/others
-        // i.e. mcef-repo/forge/build
-        File buildDir = new File("../build");
-        if (buildDir.exists() && buildDir.isDirectory()) {
-            mcefLibrariesDir = new File(buildDir, "mcef-libraries/");
-        } else {
-            mcefLibrariesDir = new File("mods/mcef-libraries/");
-        }
-
-        mcefLibrariesDir.mkdirs();
-
-        System.setProperty("mcef.libraries.path", mcefLibrariesDir.getCanonicalPath());
-        System.setProperty("jcef.path", new File(mcefLibrariesDir, MCEFPlatform.getPlatform().getNormalizedName()).getCanonicalPath());
+        System.setProperty("mcef.libraries.path", mcefLibrariesDir.toFile().getCanonicalPath());
+        System.setProperty("jcef.path", mcefLibrariesDir
+                .resolve(MCEFPlatform.getPlatform().getNormalizedName())
+                .toFile().getCanonicalPath());
     }
 
     @Inject(at = @At("HEAD"), method = "<clinit>")
     private static void sinit(CallbackInfo callbackInfo) {
         try {
             setupLibraryPath();
-        } catch (IOException e) {
-            e.printStackTrace();
+        } catch (IOException | RuntimeException | LinkageError error) {
+            MCEF.markInitializationFailed(error);
+            MCEF.getLogger().error("Unable to configure MCEF library path", error);
+            return;
         }
 
         Thread downloadThread = new Thread(() -> {
@@ -80,26 +75,21 @@ public class CefDownloadMixin {
 
             try {
                 javaCefCommit = MCEF.getJavaCefCommit();
-            } catch (IOException e) {
-                e.printStackTrace();
-                return;
-            }
-
-            MCEF.getLogger().info("java-cef commit: " + javaCefCommit);
-
-            MCEFSettings settings = MCEF.getSettings();
-            MCEFDownloader downloader = new MCEFDownloader(settings.getDownloadMirror(), javaCefCommit, MCEFPlatform.getPlatform());
-
-            try {
+                MCEF.getLogger().info("java-cef commit: {}", javaCefCommit);
+                MCEFSettings settings = MCEF.getSettings();
+                MCEFDownloader downloader = new MCEFDownloader(
+                        settings.getDownloadMirror(), javaCefCommit, MCEFPlatform.getPlatform());
                 downloader.ensureJavaCefBuild(settings.isSkipDownload());
-            } catch (IOException e) {
-                MCEF.getLogger().error("Failed to verify or install java-cef.", e);
+                MCEFDownloadListener.INSTANCE.setDone(true);
+                MCEF.markLibrariesReady();
+            } catch (IOException | RuntimeException | LinkageError error) {
+                MCEF.getLogger().error("Failed to verify or install java-cef", error);
                 MCEFDownloadListener.INSTANCE.setFailed(true);
-                return;
+                MCEF.markInitializationFailed(error);
             }
-
-            MCEFDownloadListener.INSTANCE.setDone(true);
-        });
+        }, "mcef-java-cef-installer");
+        // Keep the installer off the critical path but let the JVM exit without waiting on it
+        downloadThread.setDaemon(true);
         downloadThread.start();
     }
 }

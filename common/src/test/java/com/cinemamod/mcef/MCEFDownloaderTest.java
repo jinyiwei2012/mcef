@@ -6,6 +6,16 @@
  *     modify it under the terms of the GNU Lesser General Public
  *     License as published by the Free Software Foundation; either
  *     version 2.1 of the License, or (at your option) any later version.
+ *
+ *     This library is distributed in the hope that it will be useful,
+ *     but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *     MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ *     Lesser General Public License for more details.
+ *
+ *     You should have received a copy of the GNU Lesser General Public
+ *     License along with this library; if not, write to the Free Software
+ *     Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301
+ *     USA
  */
 
 package com.cinemamod.mcef;
@@ -63,21 +73,21 @@ class MCEFDownloaderTest {
 
     @Test
     void parsesSupportedChecksumFormats() throws IOException {
-        assertEquals(HASH, MCEFDownloader.parseSha256(HASH.toLowerCase()));
-        assertEquals(HASH, MCEFDownloader.parseSha256(HASH + "  windows_amd64.tar.gz\n"));
-        assertEquals(HASH, MCEFDownloader.parseSha256(HASH + " *windows_amd64.tar.gz\n"));
-        assertEquals(HASH, MCEFDownloader.parseSha256("\r\nAlgorithm Hash Path\r\n--------- ---- ----\r\n"
+        assertEquals(HASH, MCEFSha256.parseChecksum(HASH.toLowerCase()));
+        assertEquals(HASH, MCEFSha256.parseChecksum(HASH + "  windows_amd64.tar.gz\n"));
+        assertEquals(HASH, MCEFSha256.parseChecksum(HASH + " *windows_amd64.tar.gz\n"));
+        assertEquals(HASH, MCEFSha256.parseChecksum("\r\nAlgorithm Hash Path\r\n--------- ---- ----\r\n"
                 + "SHA256 " + HASH + " C:\\windows_amd64.tar.gz\r\n"));
     }
 
     @Test
     void rejectsMalformedAndAmbiguousChecksums() {
-        assertThrows(MCEFDownloader.MalformedChecksumException.class,
-                () -> MCEFDownloader.parseSha256("not a checksum"));
-        assertThrows(MCEFDownloader.MalformedChecksumException.class,
-                () -> MCEFDownloader.parseSha256(HASH + "\n" + HASH));
-        assertThrows(MCEFDownloader.MalformedChecksumException.class,
-                () -> MCEFDownloader.parseSha256("<html>" + HASH + "</html>"));
+        assertThrows(MCEFSha256.MalformedChecksumException.class,
+                () -> MCEFSha256.parseChecksum("not a checksum"));
+        assertThrows(MCEFSha256.MalformedChecksumException.class,
+                () -> MCEFSha256.parseChecksum(HASH + "\n" + HASH));
+        assertThrows(MCEFSha256.MalformedChecksumException.class,
+                () -> MCEFSha256.parseChecksum("<html>" + HASH + "</html>"));
     }
 
     @Test
@@ -123,11 +133,83 @@ class MCEFDownloaderTest {
         server.stop(0);
         server = null;
         byte[] secondArchive = archive(Map.of("windows_amd64/jcef.dll", "new".getBytes(StandardCharsets.UTF_8)));
-        downloader(secondArchive, sha256(secondArchive), false).ensureJavaCefBuild(false);
+        MCEFDownloader updateDownloader = downloaderIn(tempDirectory, secondArchive, sha256(secondArchive),
+                "updated-commit");
+        updateDownloader.ensureJavaCefBuild(false);
 
         assertEquals("new", Files.readString(tempDirectory.resolve("windows_amd64/jcef.dll")));
         assertFalse(Files.exists(tempDirectory.resolve("windows_amd64/stale.dll")));
         assertFalse(Files.exists(tempDirectory.resolve("windows_amd64/unlisted.dll")));
+    }
+
+    @Test
+    void validInstalledBuildSucceedsOfflineButCorruptBuildRequiresNetwork() throws Exception {
+        byte[] archive = archive(Map.of("windows_amd64/jcef.dll", "verified".getBytes(StandardCharsets.UTF_8)));
+        downloader(archive, sha256(archive), false).ensureJavaCefBuild(false);
+        server.stop(0);
+        server = null;
+
+        new MCEFDownloader("http://127.0.0.1:1", COMMIT, MCEFPlatform.WINDOWS_AMD64)
+                .ensureJavaCefBuild(false);
+        Files.writeString(tempDirectory.resolve("windows_amd64/jcef.dll"), "corrupt");
+        assertThrows(IOException.class, () -> new MCEFDownloader(
+                "http://127.0.0.1:1", COMMIT, MCEFPlatform.WINDOWS_AMD64).ensureJavaCefBuild(false));
+    }
+
+    @Test
+    void extractionEnforcesInjectedFileTotalAndEntryLimits() throws Exception {
+        Path fileArchive = tempDirectory.resolve("file-limit.tar.gz");
+        Files.write(fileArchive, archive(Map.of("windows_amd64/a", new byte[5])));
+        MCEFArchiveExtractor.DownloadLimits fileLimits = new MCEFArchiveExtractor.DownloadLimits(1000, 4, 100, 10);
+        assertThrows(IOException.class, () -> MCEFArchiveExtractor.extractTarGz(fileArchive,
+                tempDirectory.resolve("file-limit-stage"), "windows_amd64", true, fileLimits));
+
+        Path totalArchive = tempDirectory.resolve("total-limit.tar.gz");
+        Files.write(totalArchive, archive(Map.of(
+                "windows_amd64/a", new byte[3], "windows_amd64/b", new byte[3])));
+        MCEFArchiveExtractor.DownloadLimits totalLimits = new MCEFArchiveExtractor.DownloadLimits(1000, 4, 5, 10);
+        assertThrows(IOException.class, () -> MCEFArchiveExtractor.extractTarGz(totalArchive,
+                tempDirectory.resolve("total-limit-stage"), "windows_amd64", true, totalLimits));
+
+        Path entriesArchive = tempDirectory.resolve("entries-limit.tar.gz");
+        Files.write(entriesArchive, archive(Map.of(
+                "windows_amd64/a", new byte[1], "windows_amd64/b", new byte[1])));
+        MCEFArchiveExtractor.DownloadLimits entryLimits = new MCEFArchiveExtractor.DownloadLimits(1000, 4, 5, 1);
+        assertThrows(IOException.class, () -> MCEFArchiveExtractor.extractTarGz(entriesArchive,
+                tempDirectory.resolve("entries-limit-stage"), "windows_amd64", true, entryLimits));
+    }
+
+    @Test
+    void downloadRetriesShortReadAndDoesNotRetryChecksumMismatch() throws Exception {
+        byte[] archive = archive(Map.of("windows_amd64/jcef.dll", new byte[]{1, 2, 3}));
+        int[] archiveRequests = {0};
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        String prefix = "/java-cef-builds/" + COMMIT + "/windows_amd64.tar.gz";
+        server.createContext(prefix + ".sha256", exchange -> respond(exchange,
+                (sha256(archive) + "  archive.tar.gz\n").getBytes(StandardCharsets.UTF_8), false));
+        server.createContext(prefix, exchange -> {
+            archiveRequests[0]++;
+            respond(exchange, archive, archiveRequests[0] == 1);
+        });
+        server.start();
+        System.setProperty("mcef.libraries.path", tempDirectory.toString());
+
+        new MCEFDownloader("http://127.0.0.1:" + server.getAddress().getPort(), COMMIT,
+                MCEFPlatform.WINDOWS_AMD64, true).ensureJavaCefBuild(false);
+        assertEquals(2, archiveRequests[0]);
+        assertEquals(3, Files.size(tempDirectory.resolve("windows_amd64/jcef.dll")));
+    }
+
+    @Test
+    void archiveDownloadEnforcesInjectedByteLimit() throws Exception {
+        byte[] archive = new byte[128];
+        MCEFDownloader base = downloader(archive, sha256(archive), false);
+        MCEFDownloader limited = new MCEFDownloader(base.getHost(), COMMIT,
+                MCEFPlatform.WINDOWS_AMD64, true, MCEFDownloader.InstallFailureInjector.NONE,
+                new MCEFArchiveExtractor.DownloadLimits(64, 64, 64, 10));
+
+        assertThrows(IOException.class, () -> limited.ensureJavaCefBuild(false));
+        assertFalse(Files.exists(tempDirectory.resolve("windows_amd64.integrity.properties")));
     }
 
     @Test
@@ -139,7 +221,7 @@ class MCEFDownloaderTest {
         server.stop(0);
         server = null;
         byte[] newArchive = archive(Map.of("windows_amd64/jcef.dll", "new".getBytes(StandardCharsets.UTF_8)));
-        MCEFDownloader platformFailure = downloader(newArchive, sha256(newArchive), false,
+        MCEFDownloader platformFailure = downloader(newArchive, sha256(newArchive), false, "updated-commit",
                 new MCEFDownloader.InstallFailureInjector() {
                     @Override
                     public void beforePlatformPublish() throws IOException {
@@ -153,7 +235,7 @@ class MCEFDownloaderTest {
 
         server.stop(0);
         server = null;
-        MCEFDownloader manifestFailure = downloader(newArchive, sha256(newArchive), false,
+        MCEFDownloader manifestFailure = downloader(newArchive, sha256(newArchive), false, "updated-commit",
                 new MCEFDownloader.InstallFailureInjector() {
                     @Override
                     public void beforeManifestCommit() throws IOException {
@@ -256,18 +338,18 @@ class MCEFDownloaderTest {
         Path traversalArchive = tempDirectory.resolve("traversal.tar.gz");
         writeArchive(traversalArchive, "../escape.dll", new byte[]{1}, false);
         assertThrows(IOException.class,
-                () -> MCEFDownloader.extractTarGz(traversalArchive, tempDirectory.resolve("traversal-stage")));
+                () -> MCEFArchiveExtractor.extractTarGz(traversalArchive, tempDirectory.resolve("traversal-stage")));
         assertFalse(Files.exists(tempDirectory.getParent().resolve("escape.dll")));
 
         Path linkArchive = tempDirectory.resolve("link.tar.gz");
         writeArchive(linkArchive, "windows_amd64/link", new byte[0], true);
         assertThrows(IOException.class,
-                () -> MCEFDownloader.extractTarGz(linkArchive, tempDirectory.resolve("link-stage")));
+                () -> MCEFArchiveExtractor.extractTarGz(linkArchive, tempDirectory.resolve("link-stage")));
 
         Path hardLinkArchive = tempDirectory.resolve("hard-link.tar.gz");
         writeLinkArchive(hardLinkArchive, "windows_amd64/link", TarArchiveEntry.LF_LINK);
         assertThrows(IOException.class,
-                () -> MCEFDownloader.extractTarGz(hardLinkArchive, tempDirectory.resolve("hard-link-stage")));
+                () -> MCEFArchiveExtractor.extractTarGz(hardLinkArchive, tempDirectory.resolve("hard-link-stage")));
     }
 
     @Test
@@ -364,15 +446,20 @@ class MCEFDownloaderTest {
     }
 
     private MCEFDownloader downloaderIn(Path directory, byte[] archive, String hash) throws IOException {
+        return downloaderIn(directory, archive, hash, COMMIT);
+    }
+
+    private MCEFDownloader downloaderIn(Path directory, byte[] archive, String hash, String commit)
+            throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        String prefix = "/java-cef-builds/" + COMMIT + "/windows_amd64.tar.gz";
+        String prefix = "/java-cef-builds/" + commit + "/windows_amd64.tar.gz";
         server.createContext(prefix + ".sha256",
                 exchange -> respond(exchange, (hash + "  windows_amd64.tar.gz\n").getBytes(StandardCharsets.UTF_8), false));
         server.createContext(prefix, exchange -> respond(exchange, archive, false));
         server.start();
         System.setProperty("mcef.libraries.path", directory.toString());
         return new MCEFDownloader("http://127.0.0.1:" + server.getAddress().getPort(),
-                COMMIT, MCEFPlatform.WINDOWS_AMD64, true);
+                commit, MCEFPlatform.WINDOWS_AMD64, true);
     }
 
     private MCEFDownloader downloader(
@@ -394,8 +481,13 @@ class MCEFDownloaderTest {
 
     private MCEFDownloader downloader(byte[] archive, String checksumContent, boolean truncateArchive,
                                       MCEFDownloader.InstallFailureInjector failureInjector) throws IOException {
+        return downloader(archive, checksumContent, truncateArchive, COMMIT, failureInjector);
+    }
+
+    private MCEFDownloader downloader(byte[] archive, String checksumContent, boolean truncateArchive, String commit,
+                                      MCEFDownloader.InstallFailureInjector failureInjector) throws IOException {
         MCEFDownloader base = downloader(archive, checksumContent, truncateArchive, false);
-        return new MCEFDownloader(base.getHost(), COMMIT, MCEFPlatform.WINDOWS_AMD64, true, failureInjector);
+        return new MCEFDownloader(base.getHost(), commit, MCEFPlatform.WINDOWS_AMD64, true, failureInjector);
     }
 
     private void writeMalformedManifest(String count, String length, String index) throws IOException {

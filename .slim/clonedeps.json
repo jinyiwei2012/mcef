@@ -1,0 +1,14 @@
+{
+  "version": "1.0.0",
+  "updatedAt": "2026-11-19T23:51:26.5837543+08:00",
+  "dependencies": [
+    {
+      "name": "FCL-Team/FoldCraftLauncher",
+      "resolvedVersion": "1.3.2.7",
+      "repoUrl": "https://github.com/FCL-Team/FoldCraftLauncher.git",
+      "ref": "f426cb92ce713d030e7be98dec3b960e49b066bc",
+      "path": ".slim/clonedeps/repos/FCL-Team__FoldCraftLauncher",
+      "reason": "Pinned target launcher source for the Android JVM, SurfaceTexture/ANativeWindow bridge, input and Activity lifecycle needed by MCEF compatibility work. This clone is read-only; use a separate working checkout for any launcher edits."
+    }
+  ]
+}

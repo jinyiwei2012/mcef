@@ -122,3 +122,13 @@ mod_update_api_key.txt
 hangar_api_key.txt
 
 /forge/src/main/resources/natives/
+
+# Deepwork progress stays local to this checkout
+.slim/deepwork/
+
+# BEGIN oh-my-opencode-slim clonedeps
+.slim/clonedeps/repos/
+# END oh-my-opencode-slim clonedeps
+
+# Test-run logs produced by the Gradle test task
+common/logs/

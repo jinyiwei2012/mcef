@@ -125,10 +125,12 @@ public final class MCEFBootstrap {
      * it, so a rapid boot sequence (e.g. QuickPlay's clearLevel + progress + connect screens) cannot
      * overwrite the error before it is visible.
      */
-    public static ScreenAction screenAction(MCEFLifecycle.State state, boolean errorScreenDismissed) {
+    public static ScreenAction screenAction(MCEFLifecycle.State state, boolean errorScreenDismissed,
+                                            boolean allowDuringFailure) {
         return switch (state) {
             case INITIALIZED, SHUTTING_DOWN, TERMINATED -> ScreenAction.ALLOW;
-            case FAILED -> errorScreenDismissed ? ScreenAction.ALLOW : ScreenAction.SHOW_ERROR;
+            case FAILED -> (errorScreenDismissed || allowDuringFailure)
+                    ? ScreenAction.ALLOW : ScreenAction.SHOW_ERROR;
             case NOT_READY, READY, INITIALIZING -> ScreenAction.SHOW_PREPARING;
         };
     }

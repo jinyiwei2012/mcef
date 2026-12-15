@@ -26,6 +26,8 @@ import com.cinemamod.mcef.MCEFLifecycle;
 import com.cinemamod.mcef.internal.MCEFDownloaderMenu;
 import com.cinemamod.mcef.internal.MCEFInitializationErrorScreen;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.ConnectScreen;
+import net.minecraft.client.gui.screens.ReceivingLevelScreen;
 import net.minecraft.client.gui.screens.Screen;
 import org.jetbrains.annotations.Nullable;
 import org.spongepowered.asm.mixin.Mixin;
@@ -49,8 +51,13 @@ public abstract class CefInitMixin {
             return;
         }
 
+        // Connection/level-receiving screens own packet and loading state; replacing them while the
+        // error is pending can stall QuickPlay. Let them finish, then show the error on the next
+        // ordinary screen transition (for example setScreen(null) when the world appears).
+        boolean allowDuringFailure = guiScreen instanceof ConnectScreen
+                || guiScreen instanceof ReceivingLevelScreen;
         MCEFLifecycle.State state = MCEF.getLifecycleState();
-        switch (MCEFBootstrap.screenAction(state, MCEFBootstrap.isErrorScreenDismissed())) {
+        switch (MCEFBootstrap.screenAction(state, MCEFBootstrap.isErrorScreenDismissed(), allowDuringFailure)) {
             case ALLOW -> {
             }
             case SHOW_ERROR -> {

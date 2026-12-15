@@ -35,17 +35,17 @@ class MCEFBootstrapTest {
     @Test
     void screenActionShowsPreparationUntilTerminalState() {
         assertEquals(MCEFBootstrap.ScreenAction.SHOW_PREPARING,
-                MCEFBootstrap.screenAction(MCEFLifecycle.State.NOT_READY, false));
+                MCEFBootstrap.screenAction(MCEFLifecycle.State.NOT_READY, false, false));
         assertEquals(MCEFBootstrap.ScreenAction.SHOW_PREPARING,
-                MCEFBootstrap.screenAction(MCEFLifecycle.State.READY, true));
+                MCEFBootstrap.screenAction(MCEFLifecycle.State.READY, true, false));
         assertEquals(MCEFBootstrap.ScreenAction.SHOW_PREPARING,
-                MCEFBootstrap.screenAction(MCEFLifecycle.State.INITIALIZING, true));
+                MCEFBootstrap.screenAction(MCEFLifecycle.State.INITIALIZING, true, false));
         assertEquals(MCEFBootstrap.ScreenAction.ALLOW,
-                MCEFBootstrap.screenAction(MCEFLifecycle.State.INITIALIZED, false));
+                MCEFBootstrap.screenAction(MCEFLifecycle.State.INITIALIZED, false, false));
         assertEquals(MCEFBootstrap.ScreenAction.ALLOW,
-                MCEFBootstrap.screenAction(MCEFLifecycle.State.SHUTTING_DOWN, false));
+                MCEFBootstrap.screenAction(MCEFLifecycle.State.SHUTTING_DOWN, false, false));
         assertEquals(MCEFBootstrap.ScreenAction.ALLOW,
-                MCEFBootstrap.screenAction(MCEFLifecycle.State.TERMINATED, false));
+                MCEFBootstrap.screenAction(MCEFLifecycle.State.TERMINATED, false, false));
     }
 
     @Test
@@ -53,13 +53,29 @@ class MCEFBootstrapTest {
         assertFalse(MCEFBootstrap.isErrorScreenDismissed());
         for (int request = 0; request < 3; request++) {
             assertEquals(MCEFBootstrap.ScreenAction.SHOW_ERROR,
-                    MCEFBootstrap.screenAction(MCEFLifecycle.State.FAILED, MCEFBootstrap.isErrorScreenDismissed()));
+                    MCEFBootstrap.screenAction(MCEFLifecycle.State.FAILED,
+                            MCEFBootstrap.isErrorScreenDismissed(), false));
         }
 
         MCEFBootstrap.markErrorScreenDismissed();
 
         assertTrue(MCEFBootstrap.isErrorScreenDismissed());
         assertEquals(MCEFBootstrap.ScreenAction.ALLOW,
-                MCEFBootstrap.screenAction(MCEFLifecycle.State.FAILED, MCEFBootstrap.isErrorScreenDismissed()));
+                MCEFBootstrap.screenAction(MCEFLifecycle.State.FAILED,
+                        MCEFBootstrap.isErrorScreenDismissed(), false));
+    }
+
+    @Test
+    void connectionStartupScreensPassWhileThePendingErrorSurvivesUntilANormalTransition() {
+        assertFalse(MCEFBootstrap.isErrorScreenDismissed());
+
+        assertEquals(MCEFBootstrap.ScreenAction.ALLOW,
+                MCEFBootstrap.screenAction(MCEFLifecycle.State.FAILED, false, true));
+        assertFalse(MCEFBootstrap.isErrorScreenDismissed(),
+                "allowing a connection screen must not consume the pending error");
+
+        assertEquals(MCEFBootstrap.ScreenAction.SHOW_ERROR,
+                MCEFBootstrap.screenAction(MCEFLifecycle.State.FAILED,
+                        MCEFBootstrap.isErrorScreenDismissed(), false));
     }
 }

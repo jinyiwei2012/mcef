@@ -27,9 +27,7 @@ import org.cef.CefSettings;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
-import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
-import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -43,8 +41,6 @@ final class CefUtil {
 
     private static CefApp cefAppInstance;
     private static CefClient cefClientInstance;
-
-    private static final Path CACHE_PATH = MCEFPaths.cacheDirectory();
 
     /** Linux helper binary, relative to the platform library directory. */
     private static final String LINUX_HELPER = "jcef_helper";
@@ -72,7 +68,11 @@ final class CefUtil {
 
     /** Marks the platform-specific helper binaries as executable. */
     private static void ensureHelpersExecutable(MCEFPlatform platform) {
-        File platformDirectory = new File(System.getProperty("mcef.libraries.path"), platform.getNormalizedName());
+        String librariesPath = System.getProperty("mcef.libraries.path");
+        if (librariesPath == null) {
+            throw new IllegalStateException("mcef.libraries.path is not configured");
+        }
+        File platformDirectory = new File(librariesPath, platform.getNormalizedName());
         if (platform.isLinux()) {
             setUnixExecutable(new File(platformDirectory, LINUX_HELPER));
         } else if (platform.isMacOS()) {
@@ -82,14 +82,12 @@ final class CefUtil {
         }
     }
 
+    /**
+     * Loads the CEF native libraries and creates the shared app/client. Failures are returned as
+     * {@code false} or thrown to {@link MCEF#initialize()}, which owns failure publication.
+     */
     static boolean init() {
-        try {
-            return initInternal();
-        } catch (RuntimeException | LinkageError error) {
-            MCEF.markInitializationFailed(error);
-            MCEF.getLogger().error("Could not initialize CEF", error);
-            return false;
-        }
+        return initInternal();
     }
 
     private static boolean initInternal() {
@@ -98,21 +96,10 @@ final class CefUtil {
 
         ensureHelpersExecutable(platform);
 
-        List<String> cefSwitchesList = new ArrayList<>(List.of(
-                "--autoplay-policy=no-user-gesture-required",
-                "--disable-web-security",
-                "--enable-widevine-cdm"
-        ));
-
-        // Handle GPU switch based on environment detection
-        if (shouldDisableGpu(platform)) {
-            cefSwitchesList.add("--disable-gpu");
-        }
-
+        List<String> cefSwitchesList = MCEFCefConfig.switches(shouldDisableGpu(platform));
         String[] cefSwitches = cefSwitchesList.toArray(new String[0]);
 
         if (!CefApp.startup(cefSwitches)) {
-            MCEF.markInitializationFailed(new IllegalStateException("CefApp.startup returned false"));
             return false;
         }
 
@@ -120,16 +107,16 @@ final class CefUtil {
 
         CefSettings cefSettings = new CefSettings();
         cefSettings.windowless_rendering_enabled = true;
-        if (settings.isUsingCache()) cefSettings.cache_path = CACHE_PATH.toAbsolutePath().toString(); // jcef wants an absolute path, so make sure it's absolute
-        cefSettings.background_color = cefSettings.new ColorType(0, 255, 255, 255);
-        // Set the user agent if there's one defined in MCEFSettings
-        if (settings.getUserAgent() != null) {
-            cefSettings.user_agent = settings.getUserAgent();
-        } else {
-            // If there is no custom defined user agent, set a user agent product.
-            // Work around for Google sign-in "This browser or app may not be secure."
-            cefSettings.user_agent_product = "MCEF/2";
+        // jcef wants an absolute path, so make sure it's absolute
+        String cachePath = MCEFCefConfig.cachePath(settings.isUsingCache(), MCEFPaths.cacheDirectory());
+        if (cachePath != null) {
+            cefSettings.cache_path = cachePath;
         }
+        cefSettings.background_color = cefSettings.new ColorType(0, 255, 255, 255);
+        MCEFCefConfig.UserAgent userAgent = MCEFCefConfig.userAgent(settings.getUserAgent());
+        // Without a custom user agent, set a product so Google sign-in does not reject "null".
+        cefSettings.user_agent = userAgent.value();
+        cefSettings.user_agent_product = userAgent.product();
 
         cefAppInstance = CefApp.getInstance(cefSwitches, cefSettings);
         cefClientInstance = cefAppInstance.createClient();

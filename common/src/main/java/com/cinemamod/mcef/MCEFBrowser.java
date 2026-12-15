@@ -37,6 +37,7 @@ import org.lwjgl.system.MemoryUtil;
 
 import java.awt.*;
 import java.nio.ByteBuffer;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 import static org.lwjgl.glfw.GLFW.*;
@@ -92,6 +93,7 @@ public class MCEFBrowser extends CefBrowserOsr {
     protected Rectangle popupSize;
     protected boolean showPopup = false;
     protected boolean popupDrawn = false;
+    private final AtomicBoolean closed = new AtomicBoolean(false);
 
     public MCEFBrowser(MCEFClient client, String url, boolean transparent) {
         this(client.getHandle(), url, transparent, task -> Minecraft.getInstance().submit(task));
@@ -158,7 +160,7 @@ public class MCEFBrowser extends CefBrowserOsr {
     @Override
     public void onPaint(CefBrowser browser, boolean popup, Rectangle[] dirtyRects, ByteBuffer buffer, int width, int height) {
         // nothing to update
-        if (dirtyRects.length == 0)
+        if (closed.get() || dirtyRects.length == 0)
             return;
 
         if (popup) {
@@ -504,16 +506,34 @@ public class MCEFBrowser extends CefBrowserOsr {
     }
 
     // Closing
-    public void close() {
-        renderer.cleanup();
-        cursorChangeListener.onCursorChange(0);
-        super.close(true);
+    @Override
+    public void close(boolean forceClose) {
+        cleanupResources();
+        super.close(forceClose);
     }
 
-    @Override
-    protected void finalize() throws Throwable {
-        Minecraft.getInstance().submit(renderer::cleanup);
-        super.finalize();
+    public void close() {
+        close(true);
+    }
+
+    private void cleanupResources() {
+        if (!closed.compareAndSet(false, true)) {
+            return;
+        }
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft == null || minecraft.isSameThread()) {
+            releaseGraphics();
+        } else {
+            minecraft.execute(this::releaseGraphics);
+        }
+    }
+
+    private void releaseGraphics() {
+        renderer.cleanup();
+        MCEFCursorChangeListener listener = cursorChangeListener;
+        if (listener != null) {
+            listener.onCursorChange(0);
+        }
     }
 
     // Cursor handling

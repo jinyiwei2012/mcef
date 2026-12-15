@@ -20,6 +20,8 @@
 
 package com.cinemamod.mcef;
 
+import net.minecraft.client.Minecraft;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -97,12 +99,12 @@ public class BrowserPoolManager {
             if (pooledBrowser.owners.isEmpty() && !pooledBrowser.shared) {
                 browserCache.remove(entry.getKey());
                 lastAccessTime.remove(entry.getKey());
-                browser.close(true);
+                closeBrowser(browser);
                 MCEF.LOGGER.info("Closed non-shared browser with no owners");
             }
             return;
         }
-        browser.close(true);
+        closeBrowser(browser);
     }
 
     public synchronized void cleanup() {
@@ -128,7 +130,7 @@ public class BrowserPoolManager {
             PooledBrowser pooledBrowser = browserCache.remove(key);
             lastAccessTime.remove(key);
             if (pooledBrowser != null) {
-                pooledBrowser.browser.close(true);
+                closeBrowser(pooledBrowser.browser);
                 expiredBrowsers++;
             }
         }
@@ -150,10 +152,20 @@ public class BrowserPoolManager {
             cleanupExecutor.shutdownNow();
         }
         for (PooledBrowser pooledBrowser : browserCache.values()) {
-            pooledBrowser.browser.close(true);
+            closeBrowser(pooledBrowser.browser);
         }
         browserCache.clear();
         lastAccessTime.clear();
+    }
+
+    /** CEF browsers must be closed on the client thread that pumps the CEF message loop. */
+    private static void closeBrowser(MCEFBrowser browser) {
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft == null || minecraft.isSameThread()) {
+            browser.close(true);
+        } else {
+            minecraft.execute(() -> browser.close(true));
+        }
     }
 
     private String getCacheKey(String url, boolean transparent) {

@@ -67,9 +67,26 @@ public class MCEFDragContext {
      * @return the drag operation modified cursor if dragging, or the actual cursor if not
      */
     public int getVirtualCursor(int cursorType) {
+        return updateAndGetVirtualCursor(cursorType);
+    }
+
+    /** Computes the effective cursor without mutating the remembered browser-set cursor. */
+    int virtualCursorFor(int cursorType) {
+        return cursorOverride != -1 ? cursorOverride : cursorType;
+    }
+
+    /** Records the browser-set cursor and returns the cursor that should actually be displayed. */
+    int updateAndGetVirtualCursor(int cursorType) {
         actualCursor = cursorType;
-        if (cursorOverride != -1) cursorType = cursorOverride;
-        return cursorType;
+        return virtualCursorFor(cursorType);
+    }
+
+    /**
+     * Cursor ids are passed back through {@code CefCursorType.fromId(int)}, which indexes the
+     * enum declaration order. Keep that mapping in one place instead of scattering ordinals.
+     */
+    static int cursorId(CefCursorType cursorType) {
+        return cursorType.ordinal();
     }
 
     /**
@@ -142,19 +159,19 @@ public class MCEFDragContext {
      */
     static int cursorForOperation(int operation) {
         if (operation == DRAG_OPERATION_NONE) {
-            return CefCursorType.NO_DROP.ordinal();
+            return cursorId(CefCursorType.NO_DROP);
         }
         if ((operation & DRAG_OPERATION_MOVE) != 0) {
-            return CefCursorType.MOVE.ordinal();
+            return cursorId(CefCursorType.MOVE);
         }
         if ((operation & DRAG_OPERATION_COPY) != 0) {
-            return CefCursorType.COPY.ordinal();
+            return cursorId(CefCursorType.COPY);
         }
         if ((operation & DRAG_OPERATION_LINK) != 0) {
-            return CefCursorType.ALIAS.ordinal();
+            return cursorId(CefCursorType.ALIAS);
         }
         if ((operation & DRAG_OPERATION_DELETE) != 0) {
-            return CefCursorType.NO_DROP.ordinal();
+            return cursorId(CefCursorType.NO_DROP);
         }
         return -1;
     }

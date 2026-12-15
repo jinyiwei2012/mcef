@@ -60,4 +60,23 @@ class MCEFDragContextTest {
         assertEquals(CefCursorType.MOVE.ordinal(), MCEFDragContext.cursorForOperation(
                 MCEFDragContext.DRAG_OPERATION_EVERY));
     }
+
+    @Test
+    void cursorIdMappingIsCentralised() {
+        assertEquals(0, MCEFDragContext.cursorId(CefCursorType.POINTER));
+        assertEquals(CefCursorType.NO_DROP.ordinal(), MCEFDragContext.cursorId(CefCursorType.NO_DROP));
+        assertEquals(CefCursorType.MOVE.ordinal(), MCEFDragContext.cursorId(CefCursorType.MOVE));
+    }
+
+    @Test
+    void virtualCursorForDoesNotMutateRememberedCursor() {
+        MCEFDragContext context = new MCEFDragContext();
+        assertEquals(7, context.virtualCursorFor(7));
+        assertEquals(-1, context.getActualCursor());
+
+        assertEquals(11, context.updateAndGetVirtualCursor(11));
+        assertEquals(11, context.getActualCursor());
+        assertEquals(7, context.virtualCursorFor(7));
+        assertEquals(11, context.getActualCursor());
+    }
 }

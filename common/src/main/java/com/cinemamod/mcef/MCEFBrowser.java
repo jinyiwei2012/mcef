@@ -33,7 +33,6 @@ import org.cef.event.CefMouseEvent;
 import org.cef.event.CefMouseWheelEvent;
 import org.cef.misc.CefCursorType;
 import org.lwjgl.glfw.GLFW;
-import org.lwjgl.system.MemoryUtil;
 
 import java.awt.*;
 import java.nio.ByteBuffer;
@@ -49,14 +48,10 @@ import static org.lwjgl.opengl.GL11.*;
  * browser control shortcuts, cursor handling, drag & drop support.
  */
 public class MCEFBrowser extends CefBrowserOsr {
-    /** Chromium accepts a zoom level in the range [-MIN_ZOOM_LEVEL, MAX_ZOOM_LEVEL]. */
-    private static final int MAX_ZOOM_LEVEL = 9;
-    private static final long ZOOM_STEP = 1;
+    /** Chromium accepts a zoom level in the range [-MAX_ZOOM_LEVEL, MAX_ZOOM_LEVEL]. */
+    private static final double MAX_ZOOM_LEVEL = 9;
+    private static final double ZOOM_STEP = 1;
 
-    /**
-     * Number of lines scrolled per mouse-wheel notch on platforms without smooth-scroll support.
-     */
-    private static final double WHEEL_SCROLL_MULTIPLIER = 3;
     /**
      * The renderer for the browser.
      */
@@ -77,6 +72,7 @@ public class MCEFBrowser extends CefBrowserOsr {
      * E.g. CTRL+R for reload, CTRL+Left for back, CTRL+Right for forward, etc...
      */
     private boolean browserControls = true;
+    private final boolean macOSPlatform = MCEFPlatform.getPlatform().isMacOS();
     /**
      * Used to track when a full repaint should occur.
      */
@@ -156,10 +152,13 @@ public class MCEFBrowser extends CefBrowserOsr {
     @Override
     public void onPopupSize(CefBrowser browser, Rectangle size) {
         super.onPopupSize(browser, size);
-        popupSize = size;
-        this.popupGraphics = ByteBuffer.allocateDirect(
-                size.width * size.height * 4
-        );
+        popupGraphics = MCEFPopupBuffer.allocate(size);
+        if (popupGraphics == null) {
+            popupSize = null;
+            MCEF.getLogger().warn("Ignoring invalid java-cef popup size: {}", size);
+        } else {
+            popupSize = size;
+        }
     }
 
     // Graphics
@@ -239,49 +238,18 @@ public class MCEFBrowser extends CefBrowserOsr {
         if (popupSize == null) return;
 
         RenderSystem.bindTexture(renderer.getTextureID());
-        int copyStart = buffer.capacity();
-        int copyEnd = 0;
         try {
             for (Rectangle dirtyRect : dirtyRects) {
                 selectUnpackRegion(popupSize.width, dirtyRect.x, dirtyRect.y);
                 renderer.onPaint(buffer, popupSize.x + dirtyRect.x, popupSize.y + dirtyRect.y,
                         dirtyRect.width, dirtyRect.height);
-
-                int regionStart = bufferOffset(dirtyRect.x, dirtyRect.y, popupSize.width);
-                if (regionStart < copyStart) copyStart = regionStart;
-
-                int regionEnd = bufferOffset(dirtyRect.x + dirtyRect.width, dirtyRect.y + dirtyRect.height,
-                        popupSize.width);
-                if (regionEnd > copyEnd) copyEnd = regionEnd;
             }
         } finally {
             resetUnpackRegion();
         }
 
-        copyPopupPixels(buffer, copyStart, copyEnd);
+        MCEFPopupBuffer.copyDirtyRects(buffer, popupGraphics, popupSize.width, dirtyRects);
         popupDrawn = true;
-    }
-
-    /** Copies the freshly painted popup pixels out of the CEF paint buffer into {@link #popupGraphics}. */
-    private void copyPopupPixels(ByteBuffer buffer, int regionStart, int regionEnd) {
-        if (popupGraphics == null || regionEnd <= regionStart) {
-            return;
-        }
-        int start = Math.max(regionStart, 0);
-        int end = Math.min(regionEnd, Math.min(buffer.capacity(), popupGraphics.capacity()));
-        if (end <= start) {
-            return;
-        }
-        MemoryUtil.memCopy(
-                MemoryUtil.memAddress(buffer) + start,
-                MemoryUtil.memAddress(popupGraphics) + start,
-                end - start
-        );
-    }
-
-    /** Byte offset of a pixel inside an RGBA paint buffer with the given row length. */
-    private static int bufferOffset(int x, int y, int rowLength) {
-        return (y * rowLength + x) << 2;
     }
 
     /** Selects the sub-rectangle of the unpack buffer that the next texture upload must read. */
@@ -305,19 +273,7 @@ public class MCEFBrowser extends CefBrowserOsr {
 
     /** Returns {@code true} when the key carries a browser-control shortcut (without performing it). */
     private boolean isBrowserControlKey(int keyCode, int modifiers) {
-        if (!browserControls) {
-            return false;
-        }
-        if (modifiers == GLFW_MOD_CONTROL) {
-            return keyCode == GLFW_KEY_R
-                    || keyCode == GLFW_KEY_EQUAL
-                    || keyCode == GLFW_KEY_MINUS
-                    || keyCode == GLFW_KEY_0;
-        }
-        if (modifiers == GLFW_MOD_ALT) {
-            return keyCode == GLFW_KEY_LEFT || keyCode == GLFW_KEY_RIGHT;
-        }
-        return false;
+        return browserControls && MCEFShortcuts.isShortcut(keyCode, modifiers);
     }
 
     /**
@@ -329,47 +285,50 @@ public class MCEFBrowser extends CefBrowserOsr {
         if (!browserControls) {
             return false;
         }
-        if (modifiers == GLFW_MOD_CONTROL) {
-            switch (keyCode) {
-                case GLFW_KEY_R:
-                    reload();
-                    return true;
-                case GLFW_KEY_EQUAL:
-                    if (getZoomLevel() < MAX_ZOOM_LEVEL) {
-                        setZoomLevel(getZoomLevel() + ZOOM_STEP);
-                    }
-                    return true;
-                case GLFW_KEY_MINUS:
-                    if (getZoomLevel() > -MAX_ZOOM_LEVEL) {
-                        setZoomLevel(getZoomLevel() - ZOOM_STEP);
-                    }
-                    return true;
-                case GLFW_KEY_0:
-                    setZoomLevel(0);
-                    return true;
-                default:
-                    return false;
-            }
+        MCEFShortcuts.Action action = MCEFShortcuts.actionFor(keyCode, modifiers);
+        if (action == null) {
+            return false;
         }
-        if (modifiers == GLFW_MOD_ALT) {
-            switch (keyCode) {
-                case GLFW_KEY_LEFT:
-                    if (canGoBack()) {
-                        goBack();
-                        return true;
-                    }
-                    return false;
-                case GLFW_KEY_RIGHT:
-                    if (canGoForward()) {
-                        goForward();
-                        return true;
-                    }
-                    return false;
-                default:
-                    return false;
+        return switch (action) {
+            case RELOAD -> {
+                reload();
+                yield true;
             }
+            case ZOOM_IN -> {
+                changeZoom(ZOOM_STEP);
+                yield true;
+            }
+            case ZOOM_OUT -> {
+                changeZoom(-ZOOM_STEP);
+                yield true;
+            }
+            case ZOOM_RESET -> {
+                setZoomLevel(0);
+                yield true;
+            }
+            case BACK -> {
+                if (canGoBack()) {
+                    goBack();
+                    yield true;
+                }
+                yield false;
+            }
+            case FORWARD -> {
+                if (canGoForward()) {
+                    goForward();
+                    yield true;
+                }
+                yield false;
+            }
+        };
+    }
+
+    private void changeZoom(double delta) {
+        double zoom = getZoomLevel();
+        double target = Math.max(-MAX_ZOOM_LEVEL, Math.min(MAX_ZOOM_LEVEL, zoom + delta));
+        if (target != zoom) {
+            setZoomLevel(target);
         }
-        return false;
     }
 
     public void sendKeyPress(int keyCode, long scanCode, int modifiers) {
@@ -395,7 +354,7 @@ public class MCEFBrowser extends CefBrowserOsr {
 
     public void sendKeyTyped(char c, int modifiers) {
         // Typed characters mirror the shortcut keys; the press already performed the action.
-        if (isBrowserControlKey(c, modifiers)) {
+        if (browserControls && MCEFShortcuts.isTypedShortcut(c, modifiers)) {
             return;
         }
 
@@ -411,65 +370,38 @@ public class MCEFBrowser extends CefBrowserOsr {
             this.dragTargetDragOver(new Point(mouseX, mouseY), 0, dragContext.getMask());
     }
 
-    // TODO: it may be necessary to add modifiers here
     public void sendMousePress(int mouseX, int mouseY, int button) {
-        // for some reason, middle and right are swapped in MC
-        if (button == 1) button = 2;
-        else if (button == 2) button = 1;
+        int cefButton = MCEFMouseInput.cefButton(button);
+        btnMask = MCEFMouseInput.press(btnMask, cefButton);
 
-        if (button == 0) btnMask |= CefMouseEvent.BUTTON1_MASK;
-        else if (button == 1) btnMask |= CefMouseEvent.BUTTON2_MASK;
-        else if (button == 2) btnMask |= CefMouseEvent.BUTTON3_MASK;
-
-        CefMouseEvent e = new CefMouseEvent(GLFW_PRESS, mouseX, mouseY, 1, button, btnMask);
+        CefMouseEvent e = new CefMouseEvent(GLFW_PRESS, mouseX, mouseY, 1, cefButton, btnMask);
         sendMouseEvent(e);
     }
 
-    // TODO: it may be necessary to add modifiers here
     public void sendMouseRelease(int mouseX, int mouseY, int button) {
-        // For some reason, middle and right are swapped in MC
-        if (button == 1) button = 2;
-        else if (button == 2) button = 1;
+        int cefButton = MCEFMouseInput.cefButton(button);
+        btnMask = MCEFMouseInput.release(btnMask, cefButton);
 
-        if (button == 0 && (btnMask & CefMouseEvent.BUTTON1_MASK) != 0) btnMask ^= CefMouseEvent.BUTTON1_MASK;
-        else if (button == 1 && (btnMask & CefMouseEvent.BUTTON2_MASK) != 0) btnMask ^= CefMouseEvent.BUTTON2_MASK;
-        else if (button == 2 && (btnMask & CefMouseEvent.BUTTON3_MASK) != 0) btnMask ^= CefMouseEvent.BUTTON3_MASK;
-
-        CefMouseEvent e = new CefMouseEvent(GLFW_RELEASE, mouseX, mouseY, 1, button, btnMask);
+        CefMouseEvent e = new CefMouseEvent(GLFW_RELEASE, mouseX, mouseY, 1, cefButton, btnMask);
         sendMouseEvent(e);
 
         // drag&drop
-        if (dragContext.isDragging()) {
-            if (button == 0) {
-                finishDragging(mouseX, mouseY);
-            }
+        if (dragContext.isDragging() && button == 0) {
+            finishDragging(mouseX, mouseY);
         }
     }
 
-    // TODO: smooth scrolling
     public void sendMouseWheel(int mouseX, int mouseY, double amount, int modifiers) {
-        if (browserControls) {
-            if ((modifiers & GLFW_MOD_CONTROL) != 0) {
-                if (amount > 0) {
-                    if (getZoomLevel() < MAX_ZOOM_LEVEL) setZoomLevel(getZoomLevel() + ZOOM_STEP);
-                } else if (getZoomLevel() > -MAX_ZOOM_LEVEL) setZoomLevel(getZoomLevel() - ZOOM_STEP);
-                return;
+        if (browserControls && (modifiers & GLFW_MOD_CONTROL) != 0) {
+            if (amount > 0) {
+                changeZoom(ZOOM_STEP);
+            } else if (amount < 0) {
+                changeZoom(-ZOOM_STEP);
             }
+            return;
         }
 
-        // macOS generally has a slow scroll speed that feels more natural with their magic mice / trackpads
-        if (!MCEFPlatform.getPlatform().isMacOS()) {
-            // This removes the feeling of "smooth scroll"
-            if (amount < 0) {
-                amount = Math.floor(amount);
-            } else {
-                amount = Math.ceil(amount);
-            }
-
-            // This feels about equivalent to chromium with smooth scrolling disabled -ds58
-            amount = amount * WHEEL_SCROLL_MULTIPLIER;
-        }
-
+        amount = MCEFMouseInput.adjustWheelAmount(amount, macOSPlatform);
         CefMouseWheelEvent e = new CefMouseWheelEvent(CefMouseWheelEvent.WHEEL_UNIT_SCROLL, mouseX, mouseY, amount, modifiers);
         sendMouseWheelEvent(e);
     }
@@ -488,7 +420,7 @@ public class MCEFBrowser extends CefBrowserOsr {
     public void updateDragCursor(CefBrowser browser, int operation) {
         if (dragContext.updateCursor(operation))
             // If the cursor to display for the drag event changes, then update the cursor
-            this.onCursorChange(this, dragContext.getVirtualCursor(dragContext.getActualCursor()));
+            this.onCursorChange(this, dragContext.updateAndGetVirtualCursor(dragContext.getActualCursor()));
 
         super.updateDragCursor(browser, operation);
     }
@@ -570,7 +502,7 @@ public class MCEFBrowser extends CefBrowserOsr {
     // Cursor handling
     @Override
     public boolean onCursorChange(CefBrowser browser, int cursorType) {
-        cursorType = dragContext.getVirtualCursor(cursorType);
+        cursorType = dragContext.updateAndGetVirtualCursor(cursorType);
         cursorChangeListener.onCursorChange(cursorType);
         return super.onCursorChange(browser, cursorType);
     }

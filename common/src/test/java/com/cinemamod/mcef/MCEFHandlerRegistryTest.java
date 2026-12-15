@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -97,6 +98,48 @@ class MCEFHandlerRegistryTest {
 
         assertFalse(registry.dispatchCancellable(TestHandler.class, handler -> handler.handle("evt")));
         assertEquals(1, calls.get());
+    }
+
+    @Test
+    void handlerRegisteredDuringDispatchTakesEffectOnTheNextEvent() {
+        MCEFHandlerRegistry registry = new MCEFHandlerRegistry();
+        List<String> events = new ArrayList<>();
+        AtomicBoolean added = new AtomicBoolean(false);
+        registry.add(Runnable.class, () -> {
+            events.add("first");
+            if (added.compareAndSet(false, true)) {
+                registry.add(Runnable.class, () -> events.add("added"));
+            }
+        });
+        registry.add(Runnable.class, () -> events.add("second"));
+
+        registry.dispatch(Runnable.class, Runnable::run);
+        assertEquals(List.of("first", "second"), events);
+
+        registry.dispatch(Runnable.class, Runnable::run);
+        assertEquals(List.of("first", "second", "first", "second", "added"), events);
+    }
+
+    @Test
+    void dispatchingAnUnknownHandlerTypeIsANoOp() {
+        MCEFHandlerRegistry registry = new MCEFHandlerRegistry();
+        AtomicInteger calls = new AtomicInteger();
+        registry.dispatch(String.class, value -> calls.incrementAndGet());
+        assertFalse(registry.dispatchCancellable(String.class, value -> true));
+        assertEquals(0, calls.get());
+    }
+
+    @Test
+    void duplicateRegistrationsAreKeptInOrder() {
+        MCEFHandlerRegistry registry = new MCEFHandlerRegistry();
+        AtomicInteger calls = new AtomicInteger();
+        Runnable handler = calls::incrementAndGet;
+        registry.add(Runnable.class, handler);
+        registry.add(Runnable.class, handler);
+
+        registry.dispatch(Runnable.class, Runnable::run);
+
+        assertEquals(2, calls.get());
     }
 
     @FunctionalInterface

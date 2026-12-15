@@ -20,25 +20,27 @@
 
 package com.cinemamod.mcef;
 
-import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
 /**
  * Typed fan-out registry for CEF handler events. Handlers of one type receive each event in
  * registration order, and a throwing handler is isolated so the remaining handlers still run.
+ *
+ * <p>Registration is safe from any thread and from inside a handler callback. Each dispatch
+ * iterates a snapshot, so a handler added during an event takes effect from the next event.
  */
 final class MCEFHandlerRegistry {
-    private final Map<Class<?>, List<?>> handlersByType = new HashMap<>();
+    private final ConcurrentHashMap<Class<?>, CopyOnWriteArrayList<?>> handlersByType = new ConcurrentHashMap<>();
 
     <H> void add(Class<H> handlerType, H handler) {
         Objects.requireNonNull(handlerType, "handlerType");
         Objects.requireNonNull(handler, "handler");
-        handlersOf(handlerType).add(handler);
+        handlersForWrite(handlerType).add(handler);
     }
 
     <H> void dispatch(Class<H> handlerType, Consumer<H> event) {
@@ -72,7 +74,14 @@ final class MCEFHandlerRegistry {
     @SuppressWarnings("unchecked")
     private <H> List<H> handlersOf(Class<H> handlerType) {
         // Only add() writes to this map, so every value is a list of the keyed handler type.
-        return (List<H>) handlersByType.computeIfAbsent(handlerType, type -> new ArrayList<>());
+        List<H> handlers = (List<H>) handlersByType.get(handlerType);
+        return handlers == null ? List.of() : handlers;
+    }
+
+    @SuppressWarnings("unchecked")
+    private <H> CopyOnWriteArrayList<H> handlersForWrite(Class<H> handlerType) {
+        return (CopyOnWriteArrayList<H>) handlersByType.computeIfAbsent(
+                handlerType, type -> new CopyOnWriteArrayList<>());
     }
 
     private static void logHandlerFailure(Class<?> handlerType, Object handler, Throwable error) {

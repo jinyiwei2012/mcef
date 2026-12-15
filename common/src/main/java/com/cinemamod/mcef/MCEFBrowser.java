@@ -21,7 +21,6 @@
 package com.cinemamod.mcef;
 
 import com.cinemamod.mcef.listeners.MCEFCursorChangeListener;
-import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.client.Minecraft;
 import org.cef.CefClient;
@@ -39,6 +38,7 @@ import java.nio.ByteBuffer;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 import static org.lwjgl.glfw.GLFW.*;
 import static org.lwjgl.opengl.GL11.*;
@@ -62,6 +62,8 @@ public class MCEFBrowser extends CefBrowserOsr {
      * The renderer for the browser.
      */
     private final MCEFRenderer renderer;
+    private final MCEFDesktopFrameConsumer frameConsumer;
+    private final MCEFBrowserBackend backend;
     /**
      * Stores information about drag & drop.
      */
@@ -98,13 +100,21 @@ public class MCEFBrowser extends CefBrowserOsr {
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
     public MCEFBrowser(MCEFClient client, String url, boolean transparent) {
-        this(client.getHandle(), url, transparent, task -> Minecraft.getInstance().submit(task));
+        this(client.getHandle(), url, transparent,
+                task -> Minecraft.getInstance().submit(task), DesktopJcefBackend::new);
     }
 
-    // Keep renderer scheduling injectable without changing the mod-facing constructor.
+    // Keep renderer scheduling and backend injectable without changing the mod-facing constructor.
     MCEFBrowser(CefClient client, String url, boolean transparent, Consumer<Runnable> renderScheduler) {
+        this(client, url, transparent, renderScheduler, DesktopJcefBackend::new);
+    }
+
+    MCEFBrowser(CefClient client, String url, boolean transparent, Consumer<Runnable> renderScheduler,
+                Function<MCEFBrowser, MCEFBrowserBackend> backendFactory) {
         super(client, url, transparent, null);
         renderer = new MCEFRenderer(transparent);
+        frameConsumer = new MCEFDesktopFrameConsumer(renderer);
+        backend = backendFactory.apply(this);
         cursorChangeListener = (cefCursorID) -> setCursor(CefCursorType.fromId(cefCursorID));
         renderScheduler.accept(this::initializeRenderer);
     }
@@ -199,13 +209,10 @@ public class MCEFBrowser extends CefBrowserOsr {
         if (lastWidth != width || lastHeight != height) {
             lastWidth = width;
             lastHeight = height;
-            // upload full texture
-            // this also sets up the texture size and creates the texture
-            try {
-                renderer.onPaint(buffer, width, height);
-            } finally {
-                resetUnpackRegion();
-            }
+            // Upload the full texture through the render-thread frame seam; this also sets up the
+            // texture size and creates the texture.
+            frameConsumer.submit(new MCEFRawFrameSnapshot(buffer, width, height,
+                    new Rectangle[]{new Rectangle(0, 0, width, height)}));
             return;
         }
 
@@ -213,12 +220,12 @@ public class MCEFBrowser extends CefBrowserOsr {
         RenderSystem.bindTexture(renderer.getTextureID());
         try {
             for (Rectangle dirtyRect : dirtyRects) {
-                selectUnpackRegion(width, dirtyRect.x, dirtyRect.y);
+                MCEFDesktopFrameConsumer.selectUnpackRegion(width, dirtyRect.x, dirtyRect.y);
                 renderer.onPaint(buffer, dirtyRect.x, dirtyRect.y, dirtyRect.width, dirtyRect.height);
             }
             paintPopupArea(buffer, width);
         } finally {
-            resetUnpackRegion();
+            MCEFDesktopFrameConsumer.resetUnpackRegion();
         }
     }
 
@@ -233,14 +240,14 @@ public class MCEFBrowser extends CefBrowserOsr {
         if (!showPopup) {
             // The popup is gone. Nothing had to be cached: the view buffer still holds whatever the
             // popup was covering, so that region can be painted straight from it.
-            selectUnpackRegion(viewWidth, popupSize.x, popupSize.y);
+            MCEFDesktopFrameConsumer.selectUnpackRegion(viewWidth, popupSize.x, popupSize.y);
             renderer.onPaint(viewBuffer, popupSize.x, popupSize.y, popupSize.width, popupSize.height);
             popupGraphics = null;
             popupSize = null;
         } else if (popupDrawn && popupGraphics != null) {
             // Chromium does not keep this data in memory outside of the paint loop, so it has to be
             // copied around, which wastes performance
-            selectUnpackRegion(popupSize.width, 0, 0);
+            MCEFDesktopFrameConsumer.selectUnpackRegion(popupSize.width, 0, 0);
             renderer.onPaint(popupGraphics, popupSize.x, popupSize.y, popupSize.width, popupSize.height);
         }
     }
@@ -254,33 +261,22 @@ public class MCEFBrowser extends CefBrowserOsr {
         RenderSystem.bindTexture(renderer.getTextureID());
         try {
             for (Rectangle dirtyRect : dirtyRects) {
-                selectUnpackRegion(popupSize.width, dirtyRect.x, dirtyRect.y);
+                MCEFDesktopFrameConsumer.selectUnpackRegion(popupSize.width, dirtyRect.x, dirtyRect.y);
                 renderer.onPaint(buffer, popupSize.x + dirtyRect.x, popupSize.y + dirtyRect.y,
                         dirtyRect.width, dirtyRect.height);
             }
         } finally {
-            resetUnpackRegion();
+            MCEFDesktopFrameConsumer.resetUnpackRegion();
         }
 
         MCEFPopupBuffer.copyDirtyRects(buffer, popupGraphics, popupSize.width, dirtyRects);
         popupDrawn = true;
     }
 
-    /** Selects the sub-rectangle of the unpack buffer that the next texture upload must read. */
-    private static void selectUnpackRegion(int rowLength, int skipPixels, int skipRows) {
-        RenderSystem.pixelStore(GL_UNPACK_ROW_LENGTH, rowLength);
-        GlStateManager._pixelStore(GL_UNPACK_SKIP_PIXELS, skipPixels);
-        GlStateManager._pixelStore(GL_UNPACK_SKIP_ROWS, skipRows);
-    }
-
-    /** Restores the unpack state everyone else expects, because it is global GL state. */
-    private static void resetUnpackRegion() {
-        selectUnpackRegion(0, 0, 0);
-    }
-
     public void resize(int width, int height) {
         browser_rect_.setBounds(0, 0, width, height);
         wasResized(width, height);
+        frameConsumer.resize(width, height);
     }
 
     // Inputs
@@ -305,7 +301,7 @@ public class MCEFBrowser extends CefBrowserOsr {
         }
         return switch (action) {
             case RELOAD -> {
-                reload();
+                backend.reload();
                 yield true;
             }
             case ZOOM_IN -> {
@@ -317,19 +313,19 @@ public class MCEFBrowser extends CefBrowserOsr {
                 yield true;
             }
             case ZOOM_RESET -> {
-                setZoomLevel(0);
+                backend.setZoomLevel(0);
                 yield true;
             }
             case BACK -> {
-                if (canGoBack()) {
-                    goBack();
+                if (backend.canGoBack()) {
+                    backend.goBack();
                     yield true;
                 }
                 yield false;
             }
             case FORWARD -> {
-                if (canGoForward()) {
-                    goForward();
+                if (backend.canGoForward()) {
+                    backend.goForward();
                     yield true;
                 }
                 yield false;
@@ -338,10 +334,10 @@ public class MCEFBrowser extends CefBrowserOsr {
     }
 
     private void changeZoom(double delta) {
-        double zoom = getZoomLevel();
+        double zoom = backend.getZoomLevel();
         double target = Math.max(-MAX_ZOOM_LEVEL, Math.min(MAX_ZOOM_LEVEL, zoom + delta));
         if (target != zoom) {
-            setZoomLevel(target);
+            backend.setZoomLevel(target);
         }
     }
 
@@ -352,7 +348,7 @@ public class MCEFBrowser extends CefBrowserOsr {
 
         CefKeyEvent e = new CefKeyEvent(CefKeyEvent.KEY_PRESS, keyCode, (char) keyCode, modifiers);
         e.scancode = scanCode;
-        sendKeyEvent(e);
+        backend.sendKeyEvent(e);
     }
 
     public void sendKeyRelease(int keyCode, long scanCode, int modifiers) {
@@ -363,7 +359,7 @@ public class MCEFBrowser extends CefBrowserOsr {
 
         CefKeyEvent e = new CefKeyEvent(CefKeyEvent.KEY_RELEASE, keyCode, (char) keyCode, modifiers);
         e.scancode = scanCode;
-        sendKeyEvent(e);
+        backend.sendKeyEvent(e);
     }
 
     public void sendKeyTyped(char c, int modifiers) {
@@ -373,12 +369,12 @@ public class MCEFBrowser extends CefBrowserOsr {
         }
 
         CefKeyEvent e = new CefKeyEvent(CefKeyEvent.KEY_TYPE, c, c, modifiers);
-        sendKeyEvent(e);
+        backend.sendKeyEvent(e);
     }
 
     public void sendMouseMove(int mouseX, int mouseY) {
         CefMouseEvent e = new CefMouseEvent(CefMouseEvent.MOUSE_MOVED, mouseX, mouseY, 0, 0, dragContext.getVirtualModifiers(btnMask));
-        sendMouseEvent(e);
+        backend.sendMouseEvent(e);
 
         if (dragContext.isDragging())
             this.dragTargetDragOver(new Point(mouseX, mouseY), 0, dragContext.getMask());
@@ -389,7 +385,7 @@ public class MCEFBrowser extends CefBrowserOsr {
         btnMask = MCEFMouseInput.press(btnMask, cefButton);
 
         CefMouseEvent e = new CefMouseEvent(GLFW_PRESS, mouseX, mouseY, 1, cefButton, btnMask);
-        sendMouseEvent(e);
+        backend.sendMouseEvent(e);
     }
 
     public void sendMouseRelease(int mouseX, int mouseY, int button) {
@@ -397,7 +393,7 @@ public class MCEFBrowser extends CefBrowserOsr {
         btnMask = MCEFMouseInput.release(btnMask, cefButton);
 
         CefMouseEvent e = new CefMouseEvent(GLFW_RELEASE, mouseX, mouseY, 1, cefButton, btnMask);
-        sendMouseEvent(e);
+        backend.sendMouseEvent(e);
 
         // drag&drop
         if (dragContext.isDragging() && button == 0) {
@@ -417,7 +413,7 @@ public class MCEFBrowser extends CefBrowserOsr {
 
         amount = MCEFMouseInput.adjustWheelAmount(amount, macOSPlatform);
         CefMouseWheelEvent e = new CefMouseWheelEvent(CefMouseWheelEvent.WHEEL_UNIT_SCROLL, mouseX, mouseY, amount, modifiers);
-        sendMouseWheelEvent(e);
+        backend.sendMouseWheelEvent(e);
     }
 
     // Drag & drop
@@ -503,7 +499,7 @@ public class MCEFBrowser extends CefBrowserOsr {
         showPopup = false;
         popupDrawn = false;
         try {
-            renderer.cleanup();
+            frameConsumer.close();
         } catch (RuntimeException | LinkageError error) {
             MCEF.getLogger().error("Could not clean up browser renderer", error);
         }
@@ -536,5 +532,18 @@ public class MCEFBrowser extends CefBrowserOsr {
 
     private static long getGLFWCursorHandle(CefCursorType cursorType) {
         return GLFW_CURSORS.computeIfAbsent(cursorType, type -> GLFW.glfwCreateStandardCursor(type.glfwId));
+    }
+
+    // Package-private bridges for DesktopJcefBackend; the inherited JCEF send* methods are protected.
+    void dispatchKeyEvent(CefKeyEvent event) {
+        sendKeyEvent(event);
+    }
+
+    void dispatchMouseEvent(CefMouseEvent event) {
+        sendMouseEvent(event);
+    }
+
+    void dispatchMouseWheelEvent(CefMouseWheelEvent event) {
+        sendMouseWheelEvent(event);
     }
 }

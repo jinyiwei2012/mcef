@@ -37,6 +37,7 @@ import java.awt.*;
 import java.nio.ByteBuffer;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -326,41 +327,31 @@ public class MCEFBrowser extends CefBrowserOsr {
             return false;
         }
         MCEFShortcuts.Action action = MCEFShortcuts.actionFor(keyCode, modifiers);
-        if (action == null) {
+        return action != null && applyShortcut(action);
+    }
+
+    private boolean applyShortcut(MCEFShortcuts.Action action) {
+        return switch (action) {
+            case RELOAD -> applyAction(backend::reload);
+            case ZOOM_IN -> applyAction(() -> changeZoom(ZOOM_STEP));
+            case ZOOM_OUT -> applyAction(() -> changeZoom(-ZOOM_STEP));
+            case ZOOM_RESET -> applyAction(() -> backend.setZoomLevel(0));
+            case BACK -> applyNavigation(backend::canGoBack, backend::goBack);
+            case FORWARD -> applyNavigation(backend::canGoForward, backend::goForward);
+        };
+    }
+
+    private static boolean applyAction(Runnable action) {
+        action.run();
+        return true;
+    }
+
+    private static boolean applyNavigation(BooleanSupplier canNavigate, Runnable navigate) {
+        if (!canNavigate.getAsBoolean()) {
             return false;
         }
-        return switch (action) {
-            case RELOAD -> {
-                backend.reload();
-                yield true;
-            }
-            case ZOOM_IN -> {
-                changeZoom(ZOOM_STEP);
-                yield true;
-            }
-            case ZOOM_OUT -> {
-                changeZoom(-ZOOM_STEP);
-                yield true;
-            }
-            case ZOOM_RESET -> {
-                backend.setZoomLevel(0);
-                yield true;
-            }
-            case BACK -> {
-                if (backend.canGoBack()) {
-                    backend.goBack();
-                    yield true;
-                }
-                yield false;
-            }
-            case FORWARD -> {
-                if (backend.canGoForward()) {
-                    backend.goForward();
-                    yield true;
-                }
-                yield false;
-            }
-        };
+        navigate.run();
+        return true;
     }
 
     private void changeZoom(double delta) {
@@ -547,7 +538,10 @@ public class MCEFBrowser extends CefBrowserOsr {
     @Override
     public boolean onCursorChange(CefBrowser browser, int cursorType) {
         cursorType = dragContext.updateAndGetVirtualCursor(cursorType);
-        cursorChangeListener.onCursorChange(cursorType);
+        MCEFCursorChangeListener listener = cursorChangeListener;
+        if (listener != null) {
+            listener.onCursorChange(cursorType);
+        }
         return backend.onCursorChange(browser, cursorType);
     }
 

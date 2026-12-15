@@ -195,6 +195,25 @@ class MCEFDownloaderTest {
     }
 
     @Test
+    void extractionRejectsArchiveExceedingArchiveByteLimit() throws Exception {
+        Path archiveFile = tempDirectory.resolve("archive-limit.tar.gz");
+        Files.write(archiveFile, archive(Map.of("windows_amd64/a", new byte[5])));
+        MCEFArchiveExtractor.DownloadLimits limits = new MCEFArchiveExtractor.DownloadLimits(4, 100, 100, 10);
+        assertThrows(IOException.class, () -> MCEFArchiveExtractor.extractTarGz(archiveFile,
+                tempDirectory.resolve("archive-limit-stage"), "windows_amd64", true, limits));
+    }
+
+    @Test
+    void windowsReservedDeviceNamesAreRejected() throws Exception {
+        for (String component : new String[]{"CON", "con.txt", "NUL", "COM1", "lpt9.log", "CONIN$"}) {
+            assertThrows(IOException.class,
+                    () -> MCEFArchiveExtractor.validatePortablePath("windows_amd64/" + component, true));
+        }
+        MCEFArchiveExtractor.validatePortablePath("windows_amd64/console.txt", true);
+        MCEFArchiveExtractor.validatePortablePath("windows_amd64/CON", false);
+    }
+
+    @Test
     void downloadRetriesShortReadAndDoesNotRetryChecksumMismatch() throws Exception {
         byte[] archive = archive(Map.of("windows_amd64/jcef.dll", new byte[]{1, 2, 3}));
         int[] archiveRequests = {0};

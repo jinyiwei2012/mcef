@@ -40,6 +40,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -209,20 +210,8 @@ final class MCEFHttpFetcher {
         URL current = new URL(urlString);
         Set<String> visited = new HashSet<>();
         for (int redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
-            if (requireHttps && !"https".equalsIgnoreCase(current.getProtocol())) {
-                throw new IOException("The java-cef checksum redirect target must use HTTPS: " + current);
-            }
-            if (!visited.add(current.toExternalForm())) {
-                throw new IOException("Redirect loop while downloading " + urlString);
-            }
-            HttpURLConnection connection = (HttpURLConnection) current.openConnection();
-            connection.setConnectTimeout(options.connectTimeoutMs());
-            connection.setReadTimeout(options.readTimeoutMs());
-            connection.setInstanceFollowRedirects(false);
-            connection.setRequestMethod(options.method());
-            for (Map.Entry<String, String> header : options.headers().entrySet()) {
-                connection.setRequestProperty(header.getKey(), header.getValue());
-            }
+            HttpURLConnection connection = openSingleConnection(
+                    urlString, current, requireHttps, options, visited);
             int status;
             try {
                 status = connection.getResponseCode();
@@ -241,6 +230,36 @@ final class MCEFHttpFetcher {
             current = new URL(current, location);
         }
         throw new IOException("Too many redirects while downloading " + urlString);
+    }
+
+    private static HttpURLConnection openSingleConnection(String urlString, URL current, boolean requireHttps,
+                                                           RequestOptions options, Set<String> visited)
+            throws IOException {
+        validateConnectionProtocol(current, requireHttps);
+        if (!visited.add(current.toExternalForm())) {
+            throw new IOException("Redirect loop while downloading " + urlString);
+        }
+        HttpURLConnection connection = (HttpURLConnection) current.openConnection();
+        connection.setConnectTimeout(options.connectTimeoutMs());
+        connection.setReadTimeout(options.readTimeoutMs());
+        connection.setInstanceFollowRedirects(false);
+        connection.setRequestMethod(options.method());
+        for (Map.Entry<String, String> header : options.headers().entrySet()) {
+            connection.setRequestProperty(header.getKey(), header.getValue());
+        }
+        return connection;
+    }
+
+    private static void validateConnectionProtocol(URL url, boolean requireHttps) throws IOException {
+        String protocol = url.getProtocol().toLowerCase(Locale.ROOT);
+        boolean http = "http".equals(protocol);
+        boolean https = "https".equals(protocol);
+        if (!http && !https) {
+            throw new IOException("Unsupported URL protocol: " + url);
+        }
+        if (requireHttps && !https) {
+            throw new IOException("The java-cef checksum redirect target must use HTTPS: " + url);
+        }
     }
 
     /**

@@ -39,13 +39,9 @@ final class MCEFInstallManifest {
     static boolean validate(Path librariesDirectory, String expectedArchiveHash, MCEFPlatform platform,
                             String javaCefCommitHash) throws IOException {
         Path manifestPath = manifestPath(librariesDirectory, platform);
-        if (!Files.isRegularFile(manifestPath, LinkOption.NOFOLLOW_LINKS)) {
+        if (!isManifestFileWithinSizeLimit(manifestPath)) {
             return false;
         }
-        if (Files.size(manifestPath) > MAX_MANIFEST_BYTES) {
-            return false;
-        }
-
         Properties manifest;
         try {
             manifest = MCEFManifestCodec.load(manifestPath);
@@ -55,58 +51,84 @@ final class MCEFInstallManifest {
         if (!MCEFManifestCodec.hasValidHeader(manifest, platform, javaCefCommitHash, expectedArchiveHash)) {
             return false;
         }
-
         int fileCount = MCEFManifestCodec.parseFileCount(manifest);
-        if (fileCount <= 0 || fileCount > MCEFManifestCodec.MAX_MANIFEST_FILES
-                || !MCEFManifestCodec.hasExactManifestIndices(manifest, fileCount)) {
+        if (!isValidFileCount(manifest, fileCount)) {
             return false;
         }
 
         Path normalizedLibrariesDirectory = librariesDirectory.toAbsolutePath().normalize();
-        Path platformDirectory = normalizedLibrariesDirectory.resolve(platform.getNormalizedName()).normalize();
         Set<String> paths = new HashSet<>();
         for (int index = 0; index < fileCount; index++) {
-            String pathText = manifest.getProperty("file." + index + ".path");
-            String lengthText = manifest.getProperty("file." + index + ".length");
-            String hash = manifest.getProperty("file." + index + ".sha256");
-            if (pathText == null || lengthText == null || !MCEFSha256.isSha256(hash)) {
-                return false;
-            }
-            Path relativePath;
-            long expectedLength;
-            try {
-                if (pathText.length() > MCEFManifestCodec.MAX_MANIFEST_PATH_LENGTH) {
-                    return false;
-                }
-                MCEFArchiveExtractor.validatePortablePath(pathText, platform.isWindows());
-                relativePath = MCEFArchiveExtractor.portablePath(pathText).normalize();
-                expectedLength = Long.parseLong(lengthText);
-            } catch (RuntimeException exception) {
-                return false;
-            } catch (IOException exception) {
-                return false;
-            }
-            if (expectedLength < 0 || relativePath.getNameCount() < 2
-                    || !relativePath.getName(0).toString().equals(platform.getNormalizedName())
-                    || !paths.add(MCEFArchiveExtractor.toPortablePath(relativePath))) {
-                return false;
-            }
-            Path installedFile = normalizedLibrariesDirectory.resolve(relativePath).normalize();
-            try {
-                if (!installedFile.startsWith(normalizedLibrariesDirectory)) {
-                    return false;
-                }
-                rejectSymlinkAncestors(normalizedLibrariesDirectory, installedFile);
-                if (!Files.isRegularFile(installedFile, LinkOption.NOFOLLOW_LINKS)
-                        || Files.size(installedFile) != expectedLength
-                        || !hash.equals(MCEFSha256.sha256(installedFile))) {
-                    return false;
-                }
-            } catch (IOException | SecurityException exception) {
+            if (!validateInstalledEntry(manifest, index, normalizedLibrariesDirectory, platform, paths)) {
                 return false;
             }
         }
+        Path platformDirectory = normalizedLibrariesDirectory.resolve(platform.getNormalizedName()).normalize();
         return MCEFManifestCodec.exactInstalledFileSet(platformDirectory, paths);
+    }
+
+    private static boolean isManifestFileWithinSizeLimit(Path manifestPath) throws IOException {
+        return Files.isRegularFile(manifestPath, LinkOption.NOFOLLOW_LINKS)
+                && Files.size(manifestPath) <= MAX_MANIFEST_BYTES;
+    }
+
+    private static boolean isValidFileCount(Properties manifest, int fileCount) {
+        return fileCount > 0 && fileCount <= MCEFManifestCodec.MAX_MANIFEST_FILES
+                && MCEFManifestCodec.hasExactManifestIndices(manifest, fileCount);
+    }
+
+    private record ManifestEntry(Path relativePath, long length, String hash) {
+    }
+
+    private static ManifestEntry parseManifestEntry(Properties manifest, int index, MCEFPlatform platform) {
+        String pathText = manifest.getProperty("file." + index + ".path");
+        String lengthText = manifest.getProperty("file." + index + ".length");
+        String hash = manifest.getProperty("file." + index + ".sha256");
+        if (pathText == null || lengthText == null || !MCEFSha256.isSha256(hash)) {
+            return null;
+        }
+        try {
+            if (pathText.length() > MCEFManifestCodec.MAX_MANIFEST_PATH_LENGTH) {
+                return null;
+            }
+            MCEFArchiveExtractor.validatePortablePath(pathText, platform.isWindows());
+            Path relativePath = MCEFArchiveExtractor.portablePath(pathText).normalize();
+            long length = Long.parseLong(lengthText);
+            if (length < 0 || relativePath.getNameCount() < 2
+                    || !relativePath.getName(0).toString().equals(platform.getNormalizedName())) {
+                return null;
+            }
+            return new ManifestEntry(relativePath, length, hash);
+        } catch (IOException | RuntimeException exception) {
+            return null;
+        }
+    }
+
+    private static boolean validateInstalledEntry(Properties manifest, int index, Path librariesDirectory,
+                                                  MCEFPlatform platform, Set<String> paths) {
+        ManifestEntry entry = parseManifestEntry(manifest, index, platform);
+        if (entry == null) {
+            return false;
+        }
+        if (!paths.add(MCEFArchiveExtractor.toPortablePath(entry.relativePath()))) {
+            return false;
+        }
+        Path installedFile = librariesDirectory.resolve(entry.relativePath()).normalize();
+        return installedFileMatches(installedFile, librariesDirectory, entry);
+    }
+
+    private static boolean installedFileMatches(Path installedFile, Path librariesDirectory, ManifestEntry entry) {
+        try {
+            if (!installedFile.startsWith(librariesDirectory)) {
+                return false;
+            }
+            rejectSymlinkAncestors(librariesDirectory, installedFile);
+            return Files.isRegularFile(installedFile, LinkOption.NOFOLLOW_LINKS)
+                    && Files.size(installedFile) == entry.length()
+                    && entry.hash().equals(MCEFSha256.sha256(installedFile));
+        } catch (IOException | SecurityException exception) {
+            return false;
+        }
     }
 
     /**
@@ -144,34 +166,51 @@ final class MCEFInstallManifest {
     private static boolean matchesFileStamp(Path librariesDirectory, MCEFPlatform platform,
                                             Properties manifest, Properties stamp) {
         int fileCount = MCEFManifestCodec.parseFileCount(manifest);
-        if (fileCount <= 0 || !Integer.toString(fileCount).equals(stamp.getProperty("file.count"))) {
+        if (fileCount <= 0 || fileCount > MCEFManifestCodec.MAX_MANIFEST_FILES
+                || !Integer.toString(fileCount).equals(stamp.getProperty("file.count"))) {
             return false;
         }
         Path normalizedLibrariesDirectory = librariesDirectory.toAbsolutePath().normalize();
+        Path platformDirectory = normalizedLibrariesDirectory.resolve(platform.getNormalizedName());
         for (int index = 0; index < fileCount; index++) {
-            String pathText = manifest.getProperty("file." + index + ".path");
-            if (pathText == null || !pathText.equals(stamp.getProperty("file." + index + ".path"))) {
-                return false;
-            }
-            Path installedFile;
-            try {
-                installedFile = normalizedLibrariesDirectory.resolve(
-                        MCEFArchiveExtractor.portablePath(pathText)).normalize();
-                if (!installedFile.startsWith(normalizedLibrariesDirectory)
-                        || !installedFile.startsWith(normalizedLibrariesDirectory.resolve(platform.getNormalizedName()))) {
-                    return false;
-                }
-                if (!Files.isRegularFile(installedFile, LinkOption.NOFOLLOW_LINKS)
-                        || !Long.toString(Files.size(installedFile)).equals(stamp.getProperty("file." + index + ".length"))
-                        || !Long.toString(Files.getLastModifiedTime(installedFile, LinkOption.NOFOLLOW_LINKS).toMillis())
-                        .equals(stamp.getProperty("file." + index + ".mtime"))) {
-                    return false;
-                }
-            } catch (IOException | RuntimeException exception) {
+            if (!matchesStampedEntry(manifest, stamp, index, normalizedLibrariesDirectory, platformDirectory)) {
                 return false;
             }
         }
         return true;
+    }
+
+    private static boolean matchesStampedEntry(Properties manifest, Properties stamp, int index,
+                                               Path librariesDirectory, Path platformDirectory) {
+        String pathText = manifest.getProperty("file." + index + ".path");
+        if (pathText == null || !pathText.equals(stamp.getProperty("file." + index + ".path"))) {
+            return false;
+        }
+        try {
+            Path installedFile = librariesDirectory.resolve(
+                    MCEFArchiveExtractor.portablePath(pathText)).normalize();
+            if (!installedFile.startsWith(librariesDirectory) || !installedFile.startsWith(platformDirectory)) {
+                return false;
+            }
+            return metadataMatchesStamp(installedFile, stamp, index);
+        } catch (RuntimeException exception) {
+            return false;
+        }
+    }
+
+    private static boolean metadataMatchesStamp(Path installedFile, Properties stamp, int index) {
+        try {
+            if (!Files.isRegularFile(installedFile, LinkOption.NOFOLLOW_LINKS)) {
+                return false;
+            }
+            String size = Long.toString(Files.size(installedFile));
+            String mtime = Long.toString(
+                    Files.getLastModifiedTime(installedFile, LinkOption.NOFOLLOW_LINKS).toMillis());
+            return size.equals(stamp.getProperty("file." + index + ".length"))
+                    && mtime.equals(stamp.getProperty("file." + index + ".mtime"));
+        } catch (IOException exception) {
+            return false;
+        }
     }
 
     private static boolean validateAndStamp(Path librariesDirectory, String expectedArchiveHash,

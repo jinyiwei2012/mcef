@@ -111,7 +111,7 @@ public class ModScheme implements CefResourceHandler {
 
         try {
             is = resourceProvider.open(mod, loc);
-        } catch (IOException error) {
+        } catch (IOException | RuntimeException error) {
             LOGGER.warn("Failed to open resource: {}", url, error);
             is = null;
         }

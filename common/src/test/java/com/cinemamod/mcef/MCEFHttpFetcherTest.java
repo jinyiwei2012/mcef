@@ -5,7 +5,10 @@ import org.junit.jupiter.api.Test;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import com.sun.net.httpserver.HttpServer;
+
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
@@ -82,6 +85,30 @@ class MCEFHttpFetcherTest {
                 restoreProperty("https.proxyPort", oldPort);
                 responder.join(2_000);
             }
+        }
+    }
+
+    @Test
+    void rejectsNonHttpProtocolsAndRedirectsAsIOException() throws Exception {
+        IOException direct = assertThrows(IOException.class, () ->
+                MCEFHttpFetcher.openConnection("file:///C:/Windows/win.ini", false,
+                        MCEFHttpFetcher.RequestOptions.get()));
+        assertTrue(direct.getMessage().contains("Unsupported URL protocol"));
+
+        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/", exchange -> {
+            exchange.getResponseHeaders().set("Location", "file:///C:/Windows/win.ini");
+            exchange.sendResponseHeaders(302, -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            IOException redirect = assertThrows(IOException.class, () ->
+                    MCEFHttpFetcher.openConnection("http://127.0.0.1:" + server.getAddress().getPort() + "/",
+                            false, MCEFHttpFetcher.RequestOptions.get()));
+            assertTrue(redirect.getMessage().contains("Unsupported URL protocol"));
+        } finally {
+            server.stop(0);
         }
     }
 

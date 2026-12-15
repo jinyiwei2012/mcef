@@ -123,6 +123,18 @@ class MCEFBrowserBackendTest {
         assertEquals(5, backend.lastCursor);
     }
 
+    @Test
+    void cursorChangeWithoutAListenerStillReachesTheBackend() {
+        FakeBackend backend = new FakeBackend();
+        TestBrowser browser = new TestBrowser(backend);
+        browser.setCursorChangeListener(null);
+
+        assertTrue(browser.onCursorChange(null, 3));
+
+        assertEquals(1, backend.cursorChanges);
+        assertEquals(3, backend.lastCursor);
+    }
+
     private static final class TestBrowser extends MCEFBrowser {
         TestBrowser(FakeBackend backend) {
             super(null, "about:blank", false, task -> { }, browser -> backend);

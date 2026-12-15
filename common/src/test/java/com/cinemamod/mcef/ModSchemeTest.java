@@ -78,6 +78,18 @@ class ModSchemeTest {
     }
 
     @Test
+    void providerRuntimeFailureAnswersWith404InsteadOfEscaping() {
+        ModScheme scheme = new ModScheme("mod://example/file.css", (mod, path) -> {
+            throw new IllegalStateException("provider boom");
+        });
+        FakeCallback callback = new FakeCallback();
+
+        assertTrue(scheme.processRequest(null, callback));
+        assertEquals(404, scheme.status());
+        assertTrue(callback.continued);
+    }
+
+    @Test
     void rejectsUnsafeOrMalformedUrlsBeforeOpeningResources() {
         AtomicBoolean opened = new AtomicBoolean(false);
         List<String> urls = List.of(

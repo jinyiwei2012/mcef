@@ -607,6 +607,20 @@ class MCEFFrameQueueTest {
     }
 
     @Test
+    void frameReleasedAfterCloseDoesNotRefillThePool() {
+        MCEFFrameQueue queue = new MCEFFrameQueue(2, 1024);
+        assertTrue(queue.offer(snapshotWithPixels(1, 2, 3, 4), WIDTH, HEIGHT, null));
+        MCEFFrameQueue.Frame frame = queue.poll();
+        assertNotNull(frame);
+
+        queue.close();
+        frame.release();
+
+        assertEquals(0, queue.pooledBuffers());
+        assertEquals(0, queue.pooledBytes());
+    }
+
+    @Test
     void drainToReleasesFrameEvenWhenSubmitThrows() {
         MCEFFrameQueue queue = new MCEFFrameQueue(2, 1024);
         assertTrue(queue.offer(snapshotWithPixels(1, 1, 1, 1), WIDTH, HEIGHT, null));

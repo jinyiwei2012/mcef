@@ -188,7 +188,7 @@ final class MCEFFrameQueue {
         closed = true;
         frames.clear();
         queuedBytes = 0;
-        bufferPool.clear();
+        bufferPool.close();
     }
 
     synchronized int size() {

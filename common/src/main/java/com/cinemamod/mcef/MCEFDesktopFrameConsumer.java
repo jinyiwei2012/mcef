@@ -37,11 +37,13 @@ final class MCEFDesktopFrameConsumer implements MCEFFrameConsumer {
 
     @Override
     public void submit(MCEFFrameSnapshot snapshot) {
-        if (snapshot == null || renderer.getTextureID() == 0) {
+        if (snapshot == null) {
             return;
         }
         try {
-            renderer.onPaint(snapshot.pixels(), snapshot.width(), snapshot.height());
+            if (renderer.getTextureID() != 0) {
+                renderer.onPaint(snapshot.pixels(), snapshot.width(), snapshot.height());
+            }
         } finally {
             resetUnpackRegion();
         }

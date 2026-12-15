@@ -30,6 +30,7 @@ final class MCEFFrameBufferPool {
     private final long maxBytes;
     private final Deque<ByteBuffer> buffers = new ArrayDeque<>();
     private long pooledBytes;
+    private boolean closed;
 
     MCEFFrameBufferPool(long maxBytes) {
         this.maxBytes = Math.max(0L, maxBytes);
@@ -38,36 +39,40 @@ final class MCEFFrameBufferPool {
     /** Returns a buffer with at least {@code bytes} capacity, reusing a pooled buffer when possible. */
     ByteBuffer acquire(int bytes) {
         synchronized (this) {
-            for (Iterator<ByteBuffer> iterator = buffers.iterator(); iterator.hasNext(); ) {
-                ByteBuffer buffer = iterator.next();
-                if (buffer.capacity() >= bytes) {
-                    iterator.remove();
-                    pooledBytes -= buffer.capacity();
-                    buffer.clear();
-                    buffer.limit(bytes);
-                    return buffer;
+            if (!closed) {
+                for (Iterator<ByteBuffer> iterator = buffers.iterator(); iterator.hasNext(); ) {
+                    ByteBuffer buffer = iterator.next();
+                    if (buffer.capacity() >= bytes) {
+                        iterator.remove();
+                        pooledBytes -= buffer.capacity();
+                        buffer.clear();
+                        buffer.limit(bytes);
+                        return buffer;
+                    }
                 }
             }
         }
         return ByteBuffer.allocateDirect(bytes);
     }
 
-    /** Stores a buffer for reuse; drops it (allowing GC) when the pool budget is full. */
+    /** Stores a buffer for reuse; drops it when the pool is closed or the budget is full. */
     void release(ByteBuffer buffer) {
         if (buffer == null || buffer.isReadOnly()) {
             return;
         }
-        buffer.clear();
         synchronized (this) {
-            if (pooledBytes + buffer.capacity() > maxBytes) {
+            if (closed || pooledBytes + buffer.capacity() > maxBytes) {
                 return;
             }
+            buffer.clear();
             buffers.addLast(buffer);
             pooledBytes += buffer.capacity();
         }
     }
 
-    synchronized void clear() {
+    /** Closes the pool for good: clears pooled buffers and rejects later releases. */
+    synchronized void close() {
+        closed = true;
         buffers.clear();
         pooledBytes = 0;
     }

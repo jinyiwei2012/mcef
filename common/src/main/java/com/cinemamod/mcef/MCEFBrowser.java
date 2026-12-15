@@ -24,6 +24,7 @@ import com.cinemamod.mcef.listeners.MCEFCursorChangeListener;
 import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.client.Minecraft;
+import org.cef.CefClient;
 import org.cef.browser.CefBrowser;
 import org.cef.browser.CefBrowserOsr;
 import org.cef.callback.CefDragData;
@@ -36,6 +37,7 @@ import org.lwjgl.system.MemoryUtil;
 
 import java.awt.*;
 import java.nio.ByteBuffer;
+import java.util.function.Consumer;
 
 import static org.lwjgl.glfw.GLFW.*;
 import static org.lwjgl.opengl.GL11.*;
@@ -92,11 +94,15 @@ public class MCEFBrowser extends CefBrowserOsr {
     protected boolean popupDrawn = false;
 
     public MCEFBrowser(MCEFClient client, String url, boolean transparent) {
-        super(client.getHandle(), url, transparent, null);
+        this(client.getHandle(), url, transparent, task -> Minecraft.getInstance().submit(task));
+    }
+
+    // Keep renderer scheduling injectable without changing the mod-facing constructor.
+    MCEFBrowser(CefClient client, String url, boolean transparent, Consumer<Runnable> renderScheduler) {
+        super(client, url, transparent, null);
         renderer = new MCEFRenderer(transparent);
         cursorChangeListener = (cefCursorID) -> setCursor(CefCursorType.fromId(cefCursorID));
-
-        Minecraft.getInstance().submit(renderer::initialize);
+        renderScheduler.accept(renderer::initialize);
     }
 
     public MCEFRenderer getRenderer() {
@@ -480,8 +486,8 @@ public class MCEFBrowser extends CefBrowserOsr {
     }
 
     // Expose drag & drop functions
-    public void startDragging(CefDragData dragData, int mask, int x, int y) { // Overload since the JCEF method requires a browser, which then goes unused
-        startDragging(dragData, mask, x, y);
+    public void startDragging(CefDragData dragData, int mask, int x, int y) {
+        startDragging(this, dragData, mask, x, y);
     }
 
     public void finishDragging(int x, int y) {

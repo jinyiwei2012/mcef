@@ -2,12 +2,19 @@ package com.cinemamod.mcef;
 
 import org.junit.jupiter.api.Test;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MCEFHttpFetcherTest {
@@ -37,5 +44,52 @@ class MCEFHttpFetcherTest {
         assertTrue(serverError.isServerError());
         assertFalse(new MCEFHttpStatusException(600, "out of range").isServerError());
         assertFalse(new MCEFHttpStatusException(499, "client").isServerError());
+    }
+
+    @Test
+    void proxyTunnelServerErrorsBecomeTypedTransientExceptions() throws Exception {
+        try (ServerSocket proxy = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            Thread responder = new Thread(() -> {
+                try (Socket socket = proxy.accept()) {
+                    BufferedReader reader = new BufferedReader(
+                            new InputStreamReader(socket.getInputStream(), StandardCharsets.ISO_8859_1));
+                    String line;
+                    while ((line = reader.readLine()) != null && !line.isEmpty()) {
+                        // consume CONNECT request headers
+                    }
+                    socket.getOutputStream().write(("HTTP/1.1 502 Bad Gateway\r\n"
+                            + "Content-Length: 0\r\nConnection: close\r\n\r\n")
+                            .getBytes(StandardCharsets.ISO_8859_1));
+                    socket.getOutputStream().flush();
+                } catch (IOException ignored) {
+                }
+            }, "test-proxy-responder");
+            responder.setDaemon(true);
+            responder.start();
+            String oldHost = System.getProperty("https.proxyHost");
+            String oldPort = System.getProperty("https.proxyPort");
+            System.setProperty("https.proxyHost", "127.0.0.1");
+            System.setProperty("https.proxyPort", Integer.toString(proxy.getLocalPort()));
+            try {
+                IOException error = assertThrows(IOException.class, () ->
+                        MCEFHttpFetcher.openConnection("https://mcef.invalid/archive.tar.gz", false,
+                                MCEFHttpFetcher.RequestOptions.get()));
+                assertTrue(error instanceof MCEFHttpStatusException);
+                assertEquals(502, ((MCEFHttpStatusException) error).statusCode());
+                assertTrue(MCEFHttpFetcher.isTransientNetworkFailure(error));
+            } finally {
+                restoreProperty("https.proxyHost", oldHost);
+                restoreProperty("https.proxyPort", oldPort);
+                responder.join(2_000);
+            }
+        }
+    }
+
+    private static void restoreProperty(String key, String oldValue) {
+        if (oldValue == null) {
+            System.clearProperty(key);
+        } else {
+            System.setProperty(key, oldValue);
+        }
     }
 }

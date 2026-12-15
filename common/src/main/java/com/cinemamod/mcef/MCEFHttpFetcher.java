@@ -42,6 +42,8 @@ import java.security.MessageDigest;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** HTTP transport and retry helpers for java-cef downloads. */
 final class MCEFHttpFetcher {
@@ -53,6 +55,7 @@ final class MCEFHttpFetcher {
     private static final int MAX_DOWNLOAD_ATTEMPTS = 3;
     private static final long RETRY_BACKOFF_MS = 200;
     private static final long MAX_RETRY_BACKOFF_MS = 10_000;
+    private static final Pattern PROXY_TUNNEL_HTTP_STATUS = Pattern.compile("HTTP/\\d(?:\\.\\d)?\\s+(\\d{3})");
 
     private MCEFHttpFetcher() {
     }
@@ -225,7 +228,7 @@ final class MCEFHttpFetcher {
                 status = connection.getResponseCode();
             } catch (IOException exception) {
                 connection.disconnect();
-                throw exception;
+                throw adaptProxyTunnelFailure(exception);
             }
             if (status < 300 || status > 399) {
                 return connection;
@@ -238,6 +241,33 @@ final class MCEFHttpFetcher {
             current = new URL(current, location);
         }
         throw new IOException("Too many redirects while downloading " + urlString);
+    }
+
+    /**
+     * JDK's HTTPS-over-HTTP-proxy CONNECT failure throws a plain IOException such as
+     * {@code Unable to tunnel through proxy. Proxy returns "HTTP/1.1 502 Bad Gateway"}. Adapt only
+     * that exact JDK message (and only with a parseable HTTP status) back to a typed status
+     * exception so transient proxy 5xx errors remain retryable.
+     */
+    static IOException adaptProxyTunnelFailure(IOException exception) {
+        String message = exception.getMessage();
+        if (message == null || !message.contains("Unable to tunnel through proxy")) {
+            return exception;
+        }
+        Matcher matcher = PROXY_TUNNEL_HTTP_STATUS.matcher(message);
+        if (!matcher.find()) {
+            return exception;
+        }
+        int status;
+        try {
+            status = Integer.parseInt(matcher.group(1));
+        } catch (NumberFormatException ignored) {
+            return exception;
+        }
+        MCEFHttpStatusException adapted = new MCEFHttpStatusException(status,
+                "Proxy tunnel failed with HTTP " + status + ": " + message);
+        adapted.initCause(exception);
+        return adapted;
     }
 
     private static void checkResponse(HttpURLConnection connection, String urlString) throws IOException {

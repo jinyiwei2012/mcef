@@ -49,15 +49,17 @@ class MCEFBootstrapTest {
     }
 
     @Test
-    void failedStateShowsTheErrorScreenOnce() {
-        assertFalse(MCEFBootstrap.isErrorScreenShown());
-        assertEquals(MCEFBootstrap.ScreenAction.SHOW_ERROR,
-                MCEFBootstrap.screenAction(MCEFLifecycle.State.FAILED, MCEFBootstrap.isErrorScreenShown()));
+    void failedStateKeepsShowingErrorScreenUntilThePlayerDismissesIt() {
+        assertFalse(MCEFBootstrap.isErrorScreenDismissed());
+        for (int request = 0; request < 3; request++) {
+            assertEquals(MCEFBootstrap.ScreenAction.SHOW_ERROR,
+                    MCEFBootstrap.screenAction(MCEFLifecycle.State.FAILED, MCEFBootstrap.isErrorScreenDismissed()));
+        }
 
-        MCEFBootstrap.markErrorScreenShown();
+        MCEFBootstrap.markErrorScreenDismissed();
 
-        assertTrue(MCEFBootstrap.isErrorScreenShown());
+        assertTrue(MCEFBootstrap.isErrorScreenDismissed());
         assertEquals(MCEFBootstrap.ScreenAction.ALLOW,
-                MCEFBootstrap.screenAction(MCEFLifecycle.State.FAILED, MCEFBootstrap.isErrorScreenShown()));
+                MCEFBootstrap.screenAction(MCEFLifecycle.State.FAILED, MCEFBootstrap.isErrorScreenDismissed()));
     }
 }

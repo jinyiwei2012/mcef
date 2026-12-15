@@ -45,20 +45,15 @@ public abstract class CefInitMixin {
 
     @Inject(at = @At("HEAD"), method = "setScreen", cancellable = true)
     private void mcef$guardScreen(@Nullable Screen guiScreen, CallbackInfo ci) {
-        if (guiScreen instanceof MCEFDownloaderMenu) {
-            return;
-        }
-        if (guiScreen instanceof MCEFInitializationErrorScreen) {
-            MCEFBootstrap.markErrorScreenShown();
+        if (guiScreen instanceof MCEFDownloaderMenu || guiScreen instanceof MCEFInitializationErrorScreen) {
             return;
         }
 
         MCEFLifecycle.State state = MCEF.getLifecycleState();
-        switch (MCEFBootstrap.screenAction(state, MCEFBootstrap.isErrorScreenShown())) {
+        switch (MCEFBootstrap.screenAction(state, MCEFBootstrap.isErrorScreenDismissed())) {
             case ALLOW -> {
             }
             case SHOW_ERROR -> {
-                MCEFBootstrap.markErrorScreenShown();
                 setScreen(new MCEFInitializationErrorScreen(guiScreen));
                 ci.cancel();
             }

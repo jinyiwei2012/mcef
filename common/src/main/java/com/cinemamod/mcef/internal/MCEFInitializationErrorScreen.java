@@ -73,6 +73,7 @@ public final class MCEFInitializationErrorScreen extends Screen {
     }
 
     private void returnToPreviousScreen() {
+        MCEFBootstrap.markErrorScreenDismissed();
         if (previousScreen != null) {
             Minecraft.getInstance().setScreen(previousScreen);
         } else {

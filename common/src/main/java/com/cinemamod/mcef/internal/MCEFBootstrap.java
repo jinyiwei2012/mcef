@@ -51,7 +51,7 @@ public final class MCEFBootstrap {
         SHOW_ERROR
     }
 
-    private static final AtomicBoolean ERROR_SCREEN_SHOWN = new AtomicBoolean(false);
+    private static final AtomicBoolean ERROR_SCREEN_DISMISSED = new AtomicBoolean(false);
 
     private MCEFBootstrap() {
     }
@@ -111,25 +111,38 @@ public final class MCEFBootstrap {
         };
     }
 
-    /** Decides whether the screen guard should allow a screen transition or replace it. */
-    public static ScreenAction screenAction(MCEFLifecycle.State state, boolean errorScreenShown) {
+    public static TickAction tickAction() {
+        return tickAction(MCEF.getLifecycleState());
+    }
+
+    public static boolean initialize() {
+        return MCEF.initialize();
+    }
+
+    /**
+     * Decides whether the screen guard should allow a screen transition or replace it. After a
+     * failure the error screen keeps winning over other screen requests until the player dismisses
+     * it, so a rapid boot sequence (e.g. QuickPlay's clearLevel + progress + connect screens) cannot
+     * overwrite the error before it is visible.
+     */
+    public static ScreenAction screenAction(MCEFLifecycle.State state, boolean errorScreenDismissed) {
         return switch (state) {
             case INITIALIZED, SHUTTING_DOWN, TERMINATED -> ScreenAction.ALLOW;
-            case FAILED -> errorScreenShown ? ScreenAction.ALLOW : ScreenAction.SHOW_ERROR;
+            case FAILED -> errorScreenDismissed ? ScreenAction.ALLOW : ScreenAction.SHOW_ERROR;
             case NOT_READY, READY, INITIALIZING -> ScreenAction.SHOW_PREPARING;
         };
     }
 
-    public static boolean isErrorScreenShown() {
-        return ERROR_SCREEN_SHOWN.get();
+    public static boolean isErrorScreenDismissed() {
+        return ERROR_SCREEN_DISMISSED.get();
     }
 
-    public static void markErrorScreenShown() {
-        ERROR_SCREEN_SHOWN.set(true);
+    public static void markErrorScreenDismissed() {
+        ERROR_SCREEN_DISMISSED.set(true);
     }
 
     public static void resetScreenStateForTests() {
-        ERROR_SCREEN_SHOWN.set(false);
+        ERROR_SCREEN_DISMISSED.set(false);
     }
 
     public static void pumpMessageLoop() {

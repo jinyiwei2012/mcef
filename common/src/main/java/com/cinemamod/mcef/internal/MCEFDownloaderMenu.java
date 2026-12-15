@@ -20,7 +20,6 @@
 
 package com.cinemamod.mcef.internal;
 
-import com.cinemamod.mcef.MCEF;
 import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
@@ -45,8 +44,8 @@ public class MCEFDownloaderMenu extends Screen {
             return;
         }
 
-        switch (MCEFBootstrap.tickAction(MCEF.getLifecycleState())) {
-            case INITIALIZE -> MCEF.initialize();
+        switch (MCEFBootstrap.tickAction()) {
+            case INITIALIZE -> MCEFBootstrap.initialize();
             case LEAVE -> leaveToPreviousScreen();
             case SHOW_ERROR -> {
                 leaving = true;

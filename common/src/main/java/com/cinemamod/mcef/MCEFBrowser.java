@@ -36,6 +36,7 @@ import org.lwjgl.glfw.GLFW;
 
 import java.awt.*;
 import java.nio.ByteBuffer;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
@@ -51,6 +52,11 @@ public class MCEFBrowser extends CefBrowserOsr {
     /** Chromium accepts a zoom level in the range [-MAX_ZOOM_LEVEL, MAX_ZOOM_LEVEL]. */
     private static final double MAX_ZOOM_LEVEL = 9;
     private static final double ZOOM_STEP = 1;
+    /**
+     * Standard GLFW cursors are cached per type for the process lifetime (one bounded handle per
+     * CEF cursor type); they are created on the caller's thread, which must own the GLFW state.
+     */
+    private static final ConcurrentHashMap<CefCursorType, Long> GLFW_CURSORS = new ConcurrentHashMap<>();
 
     /**
      * The renderer for the browser.
@@ -524,7 +530,11 @@ public class MCEFBrowser extends CefBrowserOsr {
             GLFW.glfwSetInputMode(Minecraft.getInstance().getWindow().getWindow(), GLFW_CURSOR, GLFW_CURSOR_HIDDEN);
         } else {
             GLFW.glfwSetInputMode(Minecraft.getInstance().getWindow().getWindow(), GLFW_CURSOR, GLFW_CURSOR_NORMAL);
-            GLFW.glfwSetCursor(Minecraft.getInstance().getWindow().getWindow(), MCEF.getGLFWCursorHandle(cursorType));
+            GLFW.glfwSetCursor(Minecraft.getInstance().getWindow().getWindow(), getGLFWCursorHandle(cursorType));
         }
+    }
+
+    private static long getGLFWCursorHandle(CefCursorType cursorType) {
+        return GLFW_CURSORS.computeIfAbsent(cursorType, type -> GLFW.glfwCreateStandardCursor(type.glfwId));
     }
 }

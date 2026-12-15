@@ -24,13 +24,10 @@ import com.cinemamod.mcef.listeners.MCEFInitListener;
 import net.minecraft.client.Minecraft;
 import org.cef.CefApp;
 import org.cef.CefApp.CefAppState;
-import org.cef.misc.CefCursorType;
-import org.lwjgl.glfw.GLFW;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -39,10 +36,9 @@ import java.util.concurrent.TimeUnit;
  */
 public final class MCEF {
     public static final Logger LOGGER = LoggerFactory.getLogger("MCEF");
-    private static volatile MCEFSettings settings;
-    private static MCEFApp app;
-    private static MCEFClient client;
-    private static BrowserPoolManager browserPool;
+    private static volatile MCEFApp app;
+    private static volatile MCEFClient client;
+    private static volatile BrowserPoolManager browserPool;
 
     private static final MCEFLifecycle LIFECYCLE = new MCEFLifecycle();
     private static final Object NATIVE_LOCK = new Object();
@@ -84,22 +80,7 @@ public final class MCEF {
      * @return Returns the existing {@link MCEFSettings} or creates a new {@link MCEFSettings} and loads from disk (blocking)
      */
     public static MCEFSettings getSettings() {
-        MCEFSettings current = settings;
-        if (current == null) {
-            synchronized (MCEF.class) {
-                current = settings;
-                if (current == null) {
-                    current = new MCEFSettings();
-                    try {
-                        current.load();
-                    } catch (IOException error) {
-                        LOGGER.error("Failed to load MCEF settings", error);
-                    }
-                    settings = current;
-                }
-            }
-        }
-        return current;
+        return MCEFSettingsHolder.get();
     }
 
     /**
@@ -350,15 +331,4 @@ public final class MCEF {
     public static String getJavaCefCommit() throws IOException {
         return JcefCommitResolver.resolve();
     }
-
-    /**
-     * Helper method to get a GLFW cursor handle for the given {@link CefCursorType} cursor type.
-     * Standard cursors are cached per type for the lifetime of the process (one bounded handle
-     * per CEF cursor type); they are created on the caller's thread, which must own the GLFW state.
-     */
-    static long getGLFWCursorHandle(CefCursorType cursorType) {
-        return CEF_TO_GLFW_CURSORS.computeIfAbsent(cursorType,
-                type -> GLFW.glfwCreateStandardCursor(type.glfwId));
-    }
-    private static final ConcurrentHashMap<CefCursorType, Long> CEF_TO_GLFW_CURSORS = new ConcurrentHashMap<>();
 }

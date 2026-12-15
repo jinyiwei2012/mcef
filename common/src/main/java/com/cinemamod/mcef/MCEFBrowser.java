@@ -104,7 +104,13 @@ public class MCEFBrowser extends CefBrowserOsr {
         super(client, url, transparent, null);
         renderer = new MCEFRenderer(transparent);
         cursorChangeListener = (cefCursorID) -> setCursor(CefCursorType.fromId(cefCursorID));
-        renderScheduler.accept(renderer::initialize);
+        renderScheduler.accept(this::initializeRenderer);
+    }
+
+    private void initializeRenderer() {
+        if (!closed.get()) {
+            renderer.initialize();
+        }
     }
 
     public MCEFRenderer getRenderer() {
@@ -508,12 +514,29 @@ public class MCEFBrowser extends CefBrowserOsr {
     // Closing
     @Override
     public void close(boolean forceClose) {
-        cleanupResources();
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft == null || minecraft.isSameThread()) {
+            closeOnClientThread(forceClose);
+        } else {
+            minecraft.execute(() -> closeOnClientThread(forceClose));
+        }
+    }
+
+    private void closeOnClientThread(boolean forceClose) {
+        if (forceClose) {
+            cleanupResources();
+        }
         super.close(forceClose);
     }
 
     public void close() {
         close(true);
+    }
+
+    @Override
+    public void onBeforeClose() {
+        cleanupResources();
+        super.onBeforeClose();
     }
 
     private void cleanupResources() {
@@ -529,10 +552,18 @@ public class MCEFBrowser extends CefBrowserOsr {
     }
 
     private void releaseGraphics() {
-        renderer.cleanup();
+        try {
+            renderer.cleanup();
+        } catch (RuntimeException | LinkageError error) {
+            MCEF.getLogger().error("Could not clean up browser renderer", error);
+        }
         MCEFCursorChangeListener listener = cursorChangeListener;
         if (listener != null) {
-            listener.onCursorChange(0);
+            try {
+                listener.onCursorChange(0);
+            } catch (RuntimeException | LinkageError error) {
+                MCEF.getLogger().error("Browser cursor change listener failed during close", error);
+            }
         }
     }
 

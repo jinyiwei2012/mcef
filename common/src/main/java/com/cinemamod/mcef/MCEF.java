@@ -352,7 +352,9 @@ public final class MCEF {
     }
 
     /**
-     * Helper method to get a GLFW cursor handle for the given {@link CefCursorType} cursor type
+     * Helper method to get a GLFW cursor handle for the given {@link CefCursorType} cursor type.
+     * Standard cursors are cached per type for the lifetime of the process (one bounded handle
+     * per CEF cursor type); they are created on the caller's thread, which must own the GLFW state.
      */
     static long getGLFWCursorHandle(CefCursorType cursorType) {
         return CEF_TO_GLFW_CURSORS.computeIfAbsent(cursorType,

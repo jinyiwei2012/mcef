@@ -28,12 +28,15 @@ public enum MCEFPlatform {
     WINDOWS_AMD64,
     WINDOWS_ARM64,
     MACOS_AMD64,
-    MACOS_ARM64;
+    MACOS_ARM64,
+    ANDROID_AMD64,
+    ANDROID_ARM64;
 
     private enum OsFamily {
         LINUX,
         WINDOWS,
         MACOS,
+        ANDROID,
         UNKNOWN
     }
 
@@ -59,28 +62,66 @@ public enum MCEFPlatform {
         return (this == MACOS_AMD64 || this == MACOS_ARM64);
     }
 
+    public boolean isAndroid() {
+        return (this == ANDROID_AMD64 || this == ANDROID_ARM64);
+    }
+
+    /** Fails before the desktop-only JCEF loader can select a Linux archive for Android. */
+    public void requireDesktopJcef() {
+        if (isAndroid()) {
+            throw new UnsupportedOperationException(
+                    "MCEF cannot use the desktop JCEF backend on " + getNormalizedName()
+                            + ": this version does not ship an Android-native browser backend. "
+                            + "Use a supported desktop platform until an Android build is available; "
+                            + "the linux_arm64 archive is not an Android replacement.");
+        }
+    }
+
+    /**
+     * Returns the platform reported by the current JVM without treating Android as desktop Linux.
+     * FCL reports Android as {@code os.name=Linux} and exposes the Android release in
+     * {@code os.version}; checking both values must happen before the Linux fallback.
+     */
     public static MCEFPlatform getPlatform() {
-        String os = System.getProperty("os.name", "").toLowerCase(Locale.US);
-        String arch = System.getProperty("os.arch", "").toLowerCase(Locale.US);
+        return resolve(
+                System.getProperty("os.name", ""),
+                System.getProperty("os.version", ""),
+                System.getProperty("os.arch", ""));
+    }
+
+    static MCEFPlatform resolve(String osName, String osVersion, String architectureName) {
+        String os = normalize(osName);
+        String version = normalize(osVersion);
+        String arch = normalize(architectureName);
+        OsFamily family = osFamily(os, version);
 
         return switch (architecture(arch)) {
-            case AMD64 -> switch (osFamily(os)) {
+            case AMD64 -> switch (family) {
                 case LINUX -> LINUX_AMD64;
                 case WINDOWS -> WINDOWS_AMD64;
                 case MACOS -> MACOS_AMD64;
+                case ANDROID -> ANDROID_AMD64;
                 case UNKNOWN -> throw unsupported(os, arch);
             };
-            case ARM64 -> switch (osFamily(os)) {
+            case ARM64 -> switch (family) {
                 case LINUX -> LINUX_ARM64;
                 case WINDOWS -> WINDOWS_ARM64;
                 case MACOS -> MACOS_ARM64;
+                case ANDROID -> ANDROID_ARM64;
                 case UNKNOWN -> throw unsupported(os, arch);
             };
             case UNKNOWN -> throw unsupported(os, arch);
         };
     }
 
-    private static OsFamily osFamily(String os) {
+    private static String normalize(String value) {
+        return value == null ? "" : value.toLowerCase(Locale.US);
+    }
+
+    private static OsFamily osFamily(String os, String version) {
+        if (os.startsWith("android") || (os.startsWith("linux") && version.startsWith("android-"))) {
+            return OsFamily.ANDROID;
+        }
         if (os.startsWith("linux")) {
             return OsFamily.LINUX;
         }

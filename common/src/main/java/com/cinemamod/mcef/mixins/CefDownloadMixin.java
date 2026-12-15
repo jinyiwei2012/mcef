@@ -50,21 +50,27 @@ import java.nio.file.Path;
 @Mixin(ClientPackSource.class)
 public class CefDownloadMixin {
     @Unique
-    private static void setupLibraryPath() throws IOException {
+    private static MCEFPlatform setupLibraryPath() throws IOException {
+        MCEFPlatform platform = MCEFPlatform.getPlatform();
+        platform.requireDesktopJcef();
+
         Path mcefLibrariesDir = MCEFPaths.librariesDirectory();
         Files.createDirectories(mcefLibrariesDir);
 
         System.setProperty("mcef.libraries.path", mcefLibrariesDir.toFile().getCanonicalPath());
         System.setProperty("jcef.path", mcefLibrariesDir
-                .resolve(MCEFPlatform.getPlatform().getNormalizedName())
+                .resolve(platform.getNormalizedName())
                 .toFile().getCanonicalPath());
+        return platform;
     }
 
     @Inject(at = @At("HEAD"), method = "<clinit>")
     private static void sinit(CallbackInfo callbackInfo) {
+        final MCEFPlatform platform;
         try {
-            setupLibraryPath();
+            platform = setupLibraryPath();
         } catch (IOException | RuntimeException | LinkageError error) {
+            MCEFDownloadListener.INSTANCE.setFailed(true);
             MCEF.markInitializationFailed(error);
             MCEF.getLogger().error("Unable to configure MCEF library path", error);
             return;

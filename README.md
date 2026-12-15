@@ -28,7 +28,7 @@ Current Chromium version: `116.0.5845.190`
 
 *Some antivirus software may prevent MCEF from initializing. You may have to disable your antivirus or whitelist the mod files for MCEF to work properly.
 
-**This mod will not work on Android.
+**Android is detected separately, but this release does not yet include the Android-native browser backend and will fail fast instead of loading a desktop Linux binary.**
 
 ## For Players
 This is the source code for MCEF.

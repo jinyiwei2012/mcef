@@ -95,6 +95,7 @@ final class CefUtil {
 
     private static boolean initInternal() {
         MCEFPlatform platform = MCEFPlatform.getPlatform();
+        platform.requireDesktopJcef();
 
         ensureHelpersExecutable(platform);
 

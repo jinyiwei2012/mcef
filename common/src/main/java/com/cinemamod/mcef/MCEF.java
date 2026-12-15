@@ -112,6 +112,7 @@ public final class MCEF {
         }
         try {
             MCEFPlatform platform = MCEFPlatform.getPlatform();
+            platform.requireDesktopJcef();
             MCEF.getLogger().info("Initializing CEF on {}...", platform.getNormalizedName());
             if (!Minecraft.getInstance().isSameThread()) {
                 throw new IllegalStateException("CEF must be initialized on the Minecraft thread");

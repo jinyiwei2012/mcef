@@ -271,9 +271,10 @@
 - `MCEFBrowser` 仍继承 `CefBrowserOsr` 且保留约 530 行职责（4c Android variant 延后）；`MCEFDownloader` 仍保留 7 个构造器；`RealmsLongRunningMcoTaskScreen` 未放行；handler 异常计数未实现。
 - `ModScheme` 默认资源查找仍使用 `ModScheme.class.getClassLoader()`，真实 Forge/Fabric 多 classloader 资源可见性未在游戏内验证（已留 provider seam）。
 - 仅静态/单测验证；真实 Minecraft/GL/JNI/CEF/外网/生产代理/Android 真机未实测。
-- 发版构建现状：`:common:test` 可跑；`:neoforge:build` 失败于无法解析插件 `net.neoforged.gradle:6.0.+`（Gradle 8.14.2，当前网络/仓库配置下未命中），完整 Forge/Fabric 产物构建尚未取得证据。
+- 发版构建现状（已解决）：`:neoforge:build` 在 Gradle 8.14.2 下插件解析成功但应用失败（NeoGradle 6.0.21 依赖的 artifactural 3.0.17 反射访问 `DefaultMavenLocalArtifactRepository.versionParser`，8.14 已移除，报 `Could not find 'versionParser'`）；wrapper 已回退到该分支原本的 8.2，经代理下载依赖后 `:neoforge:build`、`:fabric:build`、`:common:test` 均实跑通过（Gradle 8.14.2 下无法应用 NeoGradle，尚未验证 8.14.2 下的 `:common:test`/`:fabric:build`，当前统一用 8.2）。
 
 ### 7.3 审计后验证
 
 - `:common:test` 实跑 **164 项，0 失败 / 0 错误 / 0 跳过**（日志 `C:\Users\Administrator\AppData\Local\Temp\opencode\mcef-audit-fix-test.log`）。
 - 提交：`3b7361b`（复杂度拆分）、`af3fb61`（安全/输入边界加固 + 测试）。
+- 发版构建验证（2026-12-16）：Gradle 8.2 wrapper + 本机 HTTP 代理（`127.0.0.1:10808`），`.\gradlew.bat clean :common:test :neoforge:build :fabric:build --no-daemon` 成功（日志 `C:\Users\Administrator\AppData\Local\Temp\opencode\mcef-release-build.log`）。产物：`neoforge/build/libs/mcef-forge-2.1.6-custom.2.jar`（reobf，含 `mcef.refmap.json`，manifest `Implementation-Version` 与 `META-INF/mods.toml` version 均为 `2.1.6-custom.2`）、`fabric/build/libs/mcef-fabric-2.1.6-custom.2.jar`（`fabric.mod.json` version 为 `2.1.6-custom.2`）；`:common:test` 164 项，0 失败 / 0 错误 / 0 跳过。

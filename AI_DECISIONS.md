@@ -316,3 +316,28 @@
 **验证方式**：`lizard` 复测 510 个 main 函数 max CCN=10、max NLOC=47、CCN>10 为 0；`:common:test` 实跑 164 项 0 失败/0 错误/0 跳过（日志 `mcef-audit-fix-test.log`）；新增/扩展测试覆盖保留设备名、归档字节上限、file/redirect 协议拒绝、provider 运行时异常与空 listener。
 
 **风险与回滚**：行为等价拆分依赖现有 164 项测试与公共 ABI 合同；未修复项（manifest 非签名、`validateFast` mtime/size 信任、FCLHostBridge 生产不校验哈希、默认个性化 mirror 域名、游戏内运行未验证）已记录在 `docs/REFACTOR_PLAN.md` §7.2。可独立回退 `3b7361b`/`af3fb61`。
+
+## 2026-12-16 1.20.1 发版构建与 Gradle 版本
+
+**待定问题**：`:neoforge:build` 在 Gradle 8.14.2 下插件下载成功后仍无法应用（`net.neoforged.gradle` 6.0.21 依赖的 artifactural 3.0.17 反射访问 Gradle 内部 `versionParser`，8.14 已移除），如何获得可复现的 Forge/Fabric 产物。
+
+**背景约束**：上游提交 `fdbcb09` 将 wrapper 从 Gradle 8.2 升到 8.14.2，但 1.20.1 分支 neoforge 模块仍使用 `net.neoforged.gradle:6.0.+`（解析到 6.0.21）。不改变 Minecraft/Forge 依赖与插件配置。
+
+**调研参考**：`maven.neoforged.net` 上 `net.neoforged:NeoGradle` 最新 6.0.x 为 6.0.21（2024-01 发布），其依赖 artifactural 3.0.17 通过反射读取 `DefaultMavenLocalArtifactRepository.versionParser`；Gradle 8.2 下插件可应用，8.14.2 下报 `Could not find 'versionParser'`。
+
+**候选方案**
+1. 保持 wrapper 8.14.2，临时用外部 Gradle 8.2 构建 neoforge：不改仓库，但 `./gradlew :neoforge:build` 仍不可用，其他人难以复现。
+2. 将 wrapper 固定为 8.2：`./gradlew` 全流程可复现，已实测 `:common:test`、`:neoforge:build`、`:fabric:build` 在 8.2 下全部通过。
+3. 升级 NeoGradle 到兼容 8.14 的版本：需改插件/配置，7.x 不保证 1.20.1 Forge 支持，风险高。
+
+**选择**：方案 2，`gradle/wrapper/gradle-wrapper.properties` 的 distributionUrl 回到 `gradle-8.2-bin.zip`；构建时通过本机 HTTP 代理 `127.0.0.1:10808` 下载插件与依赖。
+
+**选择理由**：与仓库原有已验证的 Gradle 版本一致，不改动 Forge 插件配置，所有模块实跑通过。
+
+**未选原因**
+- 候选 1：仓库默认 `gradlew` 仍无法构建 neoforge，后续维护者会再次踩坑。
+- 候选 3：跨大版本插件迁移影响 Forge 1.20.1 的 reobf/运行配置，超出本次发版范围。
+
+**验证方式**：`.\gradlew.bat --version` 显示 Gradle 8.2；`.\gradlew.bat clean :common:test :neoforge:build :fabric:build --no-daemon` 成功（日志 `C:\Users\Administrator\AppData\Local\Temp\opencode\mcef-release-build.log`）；产物 manifest/`mods.toml`/`fabric.mod.json` 版本均为 `2.1.6-custom.2`。
+
+**风险与回滚**：Gradle 8.2 低于上游 wrapper 的 8.14.2，未来若引入需要 8.3+ 的插件需重新评估；回滚只需恢复 `gradle-wrapper.properties` 单文件。`~/.gradle/gradle.properties` 的代理配置仅用于本次构建，不随仓库提交。

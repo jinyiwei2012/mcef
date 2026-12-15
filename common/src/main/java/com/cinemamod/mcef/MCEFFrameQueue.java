@@ -29,32 +29,23 @@ import java.util.Deque;
  * Bounded hand-off of painted Chromium frames between a producer thread and the Minecraft
  * render thread, which owns the OpenGL context.
  *
- * <p>On desktop the CEF message loop is pumped from {@code GameRenderer.render}, so
- * {@link MCEFBrowser} can upload pixels immediately. An Android backend receives frames on a
- * thread that must never touch the game's GL context, so the pixels have to be copied out of the
- * short-lived CEF buffer and queued for the render thread to upload.
- *
  * <p>The queue is deliberately lossy in one direction only: when the producer outruns the
  * consumer, the <em>oldest</em> pending frames are dropped so that the newest frame always
- * survives. Each frame is a full BGRA snapshot and advertises the whole frame as dirty. CEF's
- * paint regions describe changes since the previous paint, not since the consumer's last upload;
- * preserving only those regions after a drop would leave stale pixels. Full-frame uploads also
- * make the first frame, resizing and empty paint regions independent of prior consumer state.
+ * survives. Each frame is a full BGRA snapshot and advertises the whole frame as dirty.
+ *
+ * <p>Accepted frames use direct buffers from a bounded {@link MCEFFrameBufferPool}. Buffers of
+ * dropped frames are pooled for reuse immediately. A consumer that polls a frame should call
+ * {@link Frame#release()} after uploading it so its buffer can be reused as well; an unreleased
+ * polled frame's buffer stays alive until GC/Cleaner reclamation. Queue limits still bound only
+ * pending frames and pooled buffers, not buffers currently held by consumers.
  *
  * <p>This type is thread-safe. {@link #offer} may be called from any producer thread;
- * {@link #poll} must be called by the thread that will upload the pixels.
- *
- * <p>The limits bound only pending frames and their bytes, not total live direct memory. Each
- * accepted frame owns a fresh direct buffer (~8 MiB at 1080p). Polled frames retained by consumers,
- * copies being made by concurrent producers, and discarded buffers awaiting garbage collection
- * and cleaner reclamation are outside those limits. Polling, dropping and closing only release
- * the queue's references; none explicitly frees a buffer. There is no live-buffer count or total
- * direct-memory bound, and no pooling or lease/release lifecycle is implied.
+ * {@link #poll} and {@link #drainTo} must be called by the render thread.
  */
 final class MCEFFrameQueue {
     /** Two frames is enough to hide a scheduling hiccup without adding visible latency. */
     static final int DEFAULT_MAX_FRAMES = 2;
-    /** About eight 1080p BGRA frames; bounds pending bytes only, not total direct memory. */
+    /** About eight 1080p BGRA frames; bounds pending bytes plus the buffer pool, not consumer-held frames. */
     static final long DEFAULT_MAX_BYTES = 64L * 1024 * 1024;
 
     private static final int BYTES_PER_PIXEL = 4;
@@ -62,6 +53,7 @@ final class MCEFFrameQueue {
     private final int maxFrames;
     private final long maxBytes;
     private final Deque<Frame> frames = new ArrayDeque<>();
+    private final MCEFFrameBufferPool bufferPool;
     private long queuedBytes;
     private long droppedFrames;
     private long rejectedFrames;
@@ -80,6 +72,7 @@ final class MCEFFrameQueue {
         }
         this.maxFrames = maxFrames;
         this.maxBytes = maxBytes;
+        this.bufferPool = new MCEFFrameBufferPool(maxBytes);
     }
 
     /**
@@ -132,16 +125,19 @@ final class MCEFFrameQueue {
             return false;
         }
 
-        ByteBuffer copy = ByteBuffer.allocateDirect((int) frameBytes);
+        ByteBuffer copy = bufferPool.acquire((int) frameBytes);
         ByteBuffer view = source.duplicate();
         view.clear();
         view.limit((int) frameBytes);
+        copy.clear();
+        copy.limit((int) frameBytes);
         copy.put(view);
         copy.flip();
 
-        Frame frame = new Frame(copy, width, height);
+        Frame frame = new Frame(this, copy, width, height);
         synchronized (this) {
             if (closed) {
+                bufferPool.release(copy);
                 return false;
             }
             frames.addLast(frame);
@@ -153,6 +149,7 @@ final class MCEFFrameQueue {
                 }
                 queuedBytes -= dropped.byteSize();
                 droppedFrames++;
+                dropped.releaseBuffer();
             }
         }
         return true;
@@ -167,11 +164,31 @@ final class MCEFFrameQueue {
         return frame;
     }
 
-    /** Clears pending references and rejects later offers; does not count as overflow or free buffers. */
+    /**
+     * Polls every pending frame and submits it to the consumer on the calling render thread, then
+     * releases each frame's buffer back to the pool. If submission throws, the current frame is
+     * still released and remaining frames stay queued.
+     */
+    int drainTo(MCEFFrameConsumer consumer) {
+        int submitted = 0;
+        Frame frame;
+        while ((frame = poll()) != null) {
+            try {
+                consumer.submit(frame);
+            } finally {
+                frame.release();
+            }
+            submitted++;
+        }
+        return submitted;
+    }
+
+    /** Clears pending references and rejects later offers; does not count as overflow. */
     synchronized void close() {
         closed = true;
         frames.clear();
         queuedBytes = 0;
+        bufferPool.clear();
     }
 
     synchronized int size() {
@@ -196,38 +213,76 @@ final class MCEFFrameQueue {
         return closed;
     }
 
+    int pooledBuffers() {
+        return bufferPool.pooledBuffers();
+    }
+
+    long pooledBytes() {
+        return bufferPool.pooledBytes();
+    }
+
     /** One immutable painted frame, copied out of CEF's short-lived buffer. */
-    static final class Frame {
+    static final class Frame implements MCEFFrameSnapshot {
+        private final MCEFFrameQueue owner;
+        private final ByteBuffer buffer;
         private final ByteBuffer pixels;
         private final int width;
         private final int height;
+        private boolean released;
 
-        Frame(ByteBuffer pixels, int width, int height) {
-            this.pixels = pixels.asReadOnlyBuffer();
+        Frame(MCEFFrameQueue owner, ByteBuffer buffer, int width, int height) {
+            this.owner = owner;
+            this.buffer = buffer;
+            this.pixels = buffer.asReadOnlyBuffer();
             this.width = width;
             this.height = height;
         }
 
         /** Read-only BGRA pixels, position {@code 0}, tightly packed with stride {@code width * 4}. */
-        ByteBuffer pixels() {
-            return pixels.asReadOnlyBuffer();
+        @Override
+        public ByteBuffer pixels() {
+            synchronized (owner) {
+                if (released) {
+                    throw new IllegalStateException("Frame buffer was already released");
+                }
+                return pixels.asReadOnlyBuffer();
+            }
         }
 
-        int width() {
+        @Override
+        public int width() {
             return width;
         }
 
-        int height() {
+        @Override
+        public int height() {
             return height;
         }
 
         /** Full-snapshot upload region; fresh mutable values cannot change this frame's policy. */
-        Rectangle[] dirtyRects() {
+        @Override
+        public Rectangle[] dirtyRects() {
             return new Rectangle[]{new Rectangle(0, 0, width, height)};
         }
 
         long byteSize() {
             return (long) width * height * BYTES_PER_PIXEL;
+        }
+
+        /** Returns this frame's buffer to the queue's pool. Calling it more than once is harmless. */
+        void release() {
+            synchronized (owner) {
+                if (released) {
+                    return;
+                }
+                released = true;
+                owner.bufferPool.release(buffer);
+            }
+        }
+
+        private void releaseBuffer() {
+            released = true;
+            owner.bufferPool.release(buffer);
         }
     }
 }

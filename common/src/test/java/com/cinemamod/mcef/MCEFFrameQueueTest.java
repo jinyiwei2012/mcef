@@ -25,6 +25,8 @@ import org.junit.jupiter.api.Test;
 import java.awt.Rectangle;
 import java.nio.ByteBuffer;
 import java.nio.ReadOnlyBufferException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -521,6 +523,106 @@ class MCEFFrameQueueTest {
                 () -> queue.offer(ByteBuffer.allocateDirect(FRAME_BYTES - 1), WIDTH, HEIGHT, null));
         assertThrows(IllegalArgumentException.class, () -> new MCEFFrameQueue(0, 1024));
         assertThrows(IllegalArgumentException.class, () -> new MCEFFrameQueue(2, 3));
+    }
+
+    @Test
+    void releasedFramesReturnBuffersToThePoolAndReuseThem() {
+        MCEFFrameQueue queue = new MCEFFrameQueue(2, 1024);
+        assertTrue(queue.offer(snapshotWithPixels(1, 2, 3, 4), WIDTH, HEIGHT, null));
+        MCEFFrameQueue.Frame frame = queue.poll();
+        assertNotNull(frame);
+        assertEquals(0, queue.pooledBuffers());
+        frame.release();
+        assertEquals(1, queue.pooledBuffers());
+        assertEquals(FRAME_BYTES, queue.pooledBytes());
+        assertThrows(IllegalStateException.class, frame::pixels);
+        frame.release();
+        assertEquals(1, queue.pooledBuffers(), "double release must not duplicate pooled buffers");
+
+        assertTrue(queue.offer(snapshotWithPixels(5, 6, 7, 8), WIDTH, HEIGHT, null));
+        assertEquals(0, queue.pooledBuffers(), "a new offer should reuse the pooled buffer");
+        MCEFFrameQueue.Frame next = queue.poll();
+        assertNotNull(next);
+        assertEquals(5, next.pixels().get(0));
+    }
+
+    @Test
+    void droppedFramesAreRecycledForLaterOffers() {
+        MCEFFrameQueue queue = new MCEFFrameQueue(1, 1024);
+        assertTrue(queue.offer(snapshotWithPixels(1, 1, 1, 1), WIDTH, HEIGHT, null));
+        assertTrue(queue.offer(snapshotWithPixels(2, 2, 2, 2), WIDTH, HEIGHT, null));
+        assertEquals(1, queue.droppedFrames());
+        assertEquals(1, queue.pooledBuffers());
+
+        assertTrue(queue.offer(snapshotWithPixels(3, 3, 3, 3), WIDTH, HEIGHT, null));
+        assertEquals(2, queue.droppedFrames());
+        assertEquals(1, queue.pooledBuffers(), "dropping B recycles its buffer while C took the pooled one");
+        MCEFFrameQueue.Frame frame = queue.poll();
+        assertNotNull(frame);
+        assertEquals(3, frame.pixels().get(0));
+        frame.release();
+    }
+
+    @Test
+    void closeClearsQueuedFramesAndPooledBuffers() {
+        MCEFFrameQueue queue = new MCEFFrameQueue(2, 1024);
+        assertTrue(queue.offer(snapshotWithPixels(1, 2, 3, 4), WIDTH, HEIGHT, null));
+        MCEFFrameQueue.Frame frame = queue.poll();
+        assertNotNull(frame);
+        frame.release();
+        assertTrue(queue.offer(snapshotWithPixels(5, 6, 7, 8), WIDTH, HEIGHT, null));
+
+        queue.close();
+
+        assertEquals(0, queue.size());
+        assertEquals(0, queue.queuedBytes());
+        assertEquals(0, queue.pooledBuffers());
+        assertEquals(0, queue.pooledBytes());
+        assertNull(queue.poll());
+        assertFalse(queue.offer(snapshotWithPixels(9, 9, 9, 9), WIDTH, HEIGHT, null));
+    }
+
+    @Test
+    void drainToSubmitsFramesOnTheCallerThreadAndReleasesThem() {
+        MCEFFrameQueue queue = new MCEFFrameQueue(3, 1024);
+        assertTrue(queue.offer(snapshotWithPixels(1, 1, 1, 1), WIDTH, HEIGHT, null));
+        assertTrue(queue.offer(snapshotWithPixels(2, 2, 2, 2), WIDTH, HEIGHT, null));
+        List<Integer> seen = new ArrayList<>();
+        MCEFFrameConsumer consumer = new MCEFFrameConsumer() {
+            @Override
+            public void submit(MCEFFrameSnapshot snapshot) {
+                seen.add((int) snapshot.pixels().get(0));
+                assertArrayEquals(new Rectangle[]{new Rectangle(0, 0, WIDTH, HEIGHT)}, snapshot.dirtyRects());
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+
+        assertEquals(2, queue.drainTo(consumer));
+        assertEquals(List.of(1, 2), seen);
+        assertEquals(0, queue.size());
+        assertEquals(2, queue.pooledBuffers());
+    }
+
+    @Test
+    void drainToReleasesFrameEvenWhenSubmitThrows() {
+        MCEFFrameQueue queue = new MCEFFrameQueue(2, 1024);
+        assertTrue(queue.offer(snapshotWithPixels(1, 1, 1, 1), WIDTH, HEIGHT, null));
+        MCEFFrameConsumer failing = new MCEFFrameConsumer() {
+            @Override
+            public void submit(MCEFFrameSnapshot snapshot) {
+                throw new IllegalStateException("boom");
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+
+        assertThrows(IllegalStateException.class, () -> queue.drainTo(failing));
+        assertEquals(1, queue.pooledBuffers());
     }
 
     private static ByteBuffer snapshotWithPixels(int... values) {

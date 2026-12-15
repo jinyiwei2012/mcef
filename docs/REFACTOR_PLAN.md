@@ -221,4 +221,9 @@
 
 ## 6. 执行记录
 
-- 2026-12-15：创建初版计划；同日完成第一轮源码体检并扩充为详细版（本文件）。尚未修改任何生产代码。
+- 2026-12-15：创建初版计划；同日完成第一轮源码体检并扩充为详细版（本文件），尚未修改任何生产代码。
+- 2026-12-15 Phase 0（基线）：`:common:cleanTest :common:test` 实跑 **87 项**，0 失败/0 错误/0 跳过（Downloader 22、FrameQueue 22、FCLHostBridge 13、Platform 8、PublicApiContract 8、Lifecycle 5、DragContext 4、MIME 3、BrowserDragDispatch 2）。日志：`C:\Users\Administrator\AppData\Local\Temp\opencode\mcef-phase0-test-rerun.log`。
+- 2026-12-15 Phase 1（已收口）：提交 `185f5ad`（计划文档）、`2be287f`（浏览器关闭资源清理/线程调度/cursor 并发缓存 + 新测试）、`a623c78`（settings 并发保存串行化 + 唯一临时文件 + 新测试）、`a4f8d3f`（界面 i18n + 错误屏详情/日志路径）、`818d7f1`（清理 done/failed 重复状态、死重载、空壳方法与过时 getter）、`2b0ab71`（非强制关闭延迟清理、`onBeforeClose`、listener 异常隔离、延迟初始化防重建纹理）、`013479b`（小屏错误页按钮不越界）。
+  - 验证：修复后 `:common:test` 实跑 **93 项**，0 失败/0 错误/0 跳过（新增 `MCEFBrowserCloseTest` 5、`MCEFSettingsTest` 1）。日志：`C:\Users\Administrator\AppData\Local\Temp\opencode\mcef-phase1-fix-test.log`；`git diff --check` 通过。
+  - 独立审查：attempt 1/3 FAIL（3 项阻塞：非强制关闭提前清理、listener 异常阻断原生关闭、延迟初始化在清理后重建纹理）→ 定向修复 `2b0ab71`/`013479b` → attempt 2/3 **PASS**，无新阻塞项。
+  - 已接受非阻塞限制：极低 GUI 高度（<159px）下三枚按钮本身放不下；父类 `CefBrowser_N` 仍带 finalizer；池关闭缺少自动化线程调度测试；测试 JVM 未加载 JNI，属 Java 层验证；下载任务名仍英文硬编码；未知外部调用方若使用已删 public getter 存在二进制兼容风险（已扫描 WebDisplays 2.0.2/3.0.1 无引用）。

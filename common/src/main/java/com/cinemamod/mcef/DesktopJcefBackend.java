@@ -20,6 +20,7 @@
 
 package com.cinemamod.mcef;
 
+import org.cef.browser.CefBrowser;
 import org.cef.event.CefKeyEvent;
 import org.cef.event.CefMouseEvent;
 import org.cef.event.CefMouseWheelEvent;
@@ -30,6 +31,31 @@ final class DesktopJcefBackend implements MCEFBrowserBackend {
 
     DesktopJcefBackend(MCEFBrowser browser) {
         this.browser = browser;
+    }
+
+    @Override
+    public void loadURL(String url) {
+        browser.bridgeLoadURL(url);
+    }
+
+    @Override
+    public String getURL() {
+        return browser.bridgeGetURL();
+    }
+
+    @Override
+    public void executeJavaScript(String code, String url, int line) {
+        browser.bridgeExecuteJavaScript(code, url, line);
+    }
+
+    @Override
+    public boolean isLoading() {
+        return browser.bridgeIsLoading();
+    }
+
+    @Override
+    public void stopLoad() {
+        browser.bridgeStopLoad();
     }
 
     @Override
@@ -65,6 +91,16 @@ final class DesktopJcefBackend implements MCEFBrowserBackend {
     @Override
     public void setZoomLevel(double zoomLevel) {
         browser.setZoomLevel(zoomLevel);
+    }
+
+    @Override
+    public void setFocus(boolean enable) {
+        browser.bridgeSetFocus(enable);
+    }
+
+    @Override
+    public boolean onCursorChange(CefBrowser browser, int cursorType) {
+        return this.browser.bridgeOnCursorChange(browser, cursorType);
     }
 
     @Override

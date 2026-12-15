@@ -157,6 +157,36 @@ public class MCEFBrowser extends CefBrowserOsr {
         return dragContext;
     }
 
+    @Override
+    public void loadURL(String url) {
+        backend.loadURL(url);
+    }
+
+    @Override
+    public String getURL() {
+        return backend.getURL();
+    }
+
+    @Override
+    public void executeJavaScript(String code, String url, int line) {
+        backend.executeJavaScript(code, url, line);
+    }
+
+    @Override
+    public boolean isLoading() {
+        return backend.isLoading();
+    }
+
+    @Override
+    public void stopLoad() {
+        backend.stopLoad();
+    }
+
+    @Override
+    public void setFocus(boolean enable) {
+        backend.setFocus(enable);
+    }
+
     // Popups
     @Override
     public void onPopupShow(CefBrowser browser, boolean show) {
@@ -518,7 +548,7 @@ public class MCEFBrowser extends CefBrowserOsr {
     public boolean onCursorChange(CefBrowser browser, int cursorType) {
         cursorType = dragContext.updateAndGetVirtualCursor(cursorType);
         cursorChangeListener.onCursorChange(cursorType);
-        return super.onCursorChange(browser, cursorType);
+        return backend.onCursorChange(browser, cursorType);
     }
 
     public void setCursor(CefCursorType cursorType) {
@@ -534,7 +564,8 @@ public class MCEFBrowser extends CefBrowserOsr {
         return GLFW_CURSORS.computeIfAbsent(cursorType, type -> GLFW.glfwCreateStandardCursor(type.glfwId));
     }
 
-    // Package-private bridges for DesktopJcefBackend; the inherited JCEF send* methods are protected.
+    // Package-private bridges for DesktopJcefBackend; the inherited JCEF methods would otherwise
+    // dispatch back through this class's overrides.
     void dispatchKeyEvent(CefKeyEvent event) {
         sendKeyEvent(event);
     }
@@ -545,5 +576,33 @@ public class MCEFBrowser extends CefBrowserOsr {
 
     void dispatchMouseWheelEvent(CefMouseWheelEvent event) {
         sendMouseWheelEvent(event);
+    }
+
+    void bridgeLoadURL(String url) {
+        super.loadURL(url);
+    }
+
+    String bridgeGetURL() {
+        return super.getURL();
+    }
+
+    void bridgeExecuteJavaScript(String code, String url, int line) {
+        super.executeJavaScript(code, url, line);
+    }
+
+    boolean bridgeIsLoading() {
+        return super.isLoading();
+    }
+
+    void bridgeStopLoad() {
+        super.stopLoad();
+    }
+
+    void bridgeSetFocus(boolean enable) {
+        super.setFocus(enable);
+    }
+
+    boolean bridgeOnCursorChange(CefBrowser browser, int cursorType) {
+        return super.onCursorChange(browser, cursorType);
     }
 }

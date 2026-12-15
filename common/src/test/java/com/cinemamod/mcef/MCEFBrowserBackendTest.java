@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.lwjgl.glfw.GLFW.GLFW_KEY_0;
 import static org.lwjgl.glfw.GLFW.GLFW_KEY_A;
@@ -95,6 +96,33 @@ class MCEFBrowserBackendTest {
         assertEquals(3, backend.mouseEvents.size());
     }
 
+    @Test
+    void navigationScriptFocusAndCursorGoThroughTheBackend() {
+        FakeBackend backend = new FakeBackend();
+        TestBrowser browser = new TestBrowser(backend);
+        browser.setCursorChangeListener(id -> { });
+
+        browser.loadURL("https://example.test/");
+        assertEquals(List.of("https://example.test/"), backend.loadedUrls);
+        backend.url = "https://example.test/current";
+        assertEquals("https://example.test/current", browser.getURL());
+        browser.executeJavaScript("1 + 1", "https://example.test/", 1);
+        assertEquals(1, backend.scripts.size());
+
+        backend.loading = true;
+        assertTrue(browser.isLoading());
+        assertFalse(backend.stopLoads > 0);
+        browser.stopLoad();
+        assertEquals(1, backend.stopLoads);
+
+        browser.setFocus(true);
+        assertEquals(true, backend.lastFocus);
+
+        assertTrue(browser.onCursorChange(null, 5));
+        assertEquals(1, backend.cursorChanges);
+        assertEquals(5, backend.lastCursor);
+    }
+
     private static final class TestBrowser extends MCEFBrowser {
         TestBrowser(FakeBackend backend) {
             super(null, "about:blank", false, task -> { }, browser -> backend);
@@ -110,13 +138,58 @@ class MCEFBrowserBackendTest {
         int reloads;
         int backs;
         int forwards;
+        int stopLoads;
+        int cursorChanges;
+        int lastCursor = -1;
+        boolean lastFocus;
         boolean canGoBack;
         boolean canGoForward;
+        boolean loading;
+        String url = "";
         double zoom;
+        final List<String> loadedUrls = new ArrayList<>();
+        final List<String> scripts = new ArrayList<>();
         final List<Double> zoomSets = new ArrayList<>();
         final List<CefKeyEvent> keyEvents = new ArrayList<>();
         final List<CefMouseEvent> mouseEvents = new ArrayList<>();
         final List<CefMouseWheelEvent> wheelEvents = new ArrayList<>();
+
+        @Override
+        public void loadURL(String url) {
+            loadedUrls.add(url);
+        }
+
+        @Override
+        public String getURL() {
+            return url;
+        }
+
+        @Override
+        public void executeJavaScript(String code, String url, int line) {
+            scripts.add(code + "@" + url + ":" + line);
+        }
+
+        @Override
+        public boolean isLoading() {
+            return loading;
+        }
+
+        @Override
+        public void stopLoad() {
+            stopLoads++;
+        }
+
+        @Override
+        public void setFocus(boolean enable) {
+            lastFocus = enable;
+        }
+
+        @Override
+        public boolean onCursorChange(CefBrowser browser, int cursorType) {
+            cursorChanges++;
+            lastCursor = cursorType;
+            return true;
+        }
 
         @Override
         public void reload() {

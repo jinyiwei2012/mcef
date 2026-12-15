@@ -20,6 +20,7 @@
 
 package com.cinemamod.mcef;
 
+import org.cef.browser.CefBrowser;
 import org.cef.event.CefKeyEvent;
 import org.cef.event.CefMouseEvent;
 import org.cef.event.CefMouseWheelEvent;
@@ -30,6 +31,17 @@ import org.cef.event.CefMouseWheelEvent;
  * provide its own implementation behind the same MCEFBrowser public API.
  */
 interface MCEFBrowserBackend {
+    // Navigation and scripts
+    void loadURL(String url);
+
+    String getURL();
+
+    void executeJavaScript(String code, String url, int line);
+
+    boolean isLoading();
+
+    void stopLoad();
+
     void reload();
 
     boolean canGoBack();
@@ -44,9 +56,15 @@ interface MCEFBrowserBackend {
 
     void setZoomLevel(double zoomLevel);
 
+    void setFocus(boolean enable);
+
+    // Input events
     void sendKeyEvent(CefKeyEvent event);
 
     void sendMouseEvent(CefMouseEvent event);
 
     void sendMouseWheelEvent(CefMouseWheelEvent event);
+
+    // Cursor callback forwarding
+    boolean onCursorChange(CefBrowser browser, int cursorType);
 }

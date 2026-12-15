@@ -21,7 +21,6 @@
 package com.cinemamod.mcef.internal;
 
 import com.cinemamod.mcef.MCEF;
-import com.cinemamod.mcef.MCEFLifecycle;
 import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
@@ -46,17 +45,15 @@ public class MCEFDownloaderMenu extends Screen {
             return;
         }
 
-        MCEFLifecycle.State state = MCEF.getLifecycleState();
-        if (state == MCEFLifecycle.State.READY) {
-            MCEF.initialize();
-        } else if (state == MCEFLifecycle.State.INITIALIZED) {
-            leaveToPreviousScreen();
-        } else if (state == MCEFLifecycle.State.FAILED) {
-            leaving = true;
-            Minecraft.getInstance().setScreen(new MCEFInitializationErrorScreen(previousScreen));
-        } else if (state == MCEFLifecycle.State.SHUTTING_DOWN
-                || state == MCEFLifecycle.State.TERMINATED) {
-            leaveToPreviousScreen();
+        switch (MCEFBootstrap.tickAction(MCEF.getLifecycleState())) {
+            case INITIALIZE -> MCEF.initialize();
+            case LEAVE -> leaveToPreviousScreen();
+            case SHOW_ERROR -> {
+                leaving = true;
+                Minecraft.getInstance().setScreen(new MCEFInitializationErrorScreen(previousScreen));
+            }
+            case NONE -> {
+            }
         }
     }
 

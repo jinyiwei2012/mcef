@@ -21,6 +21,7 @@
 package com.cinemamod.mcef.mixins;
 
 import com.cinemamod.mcef.MCEF;
+import com.cinemamod.mcef.internal.MCEFBootstrap;
 import com.cinemamod.mcef.MCEFLifecycle;
 import com.cinemamod.mcef.internal.MCEFDownloaderMenu;
 import com.cinemamod.mcef.internal.MCEFInitializationErrorScreen;
@@ -40,31 +41,34 @@ public abstract class CefInitMixin {
     public abstract void setScreen(@Nullable Screen guiScreen);
 
     @Unique
-    private boolean mcefInitScreenShown;
-
-    @Unique
     private MCEFDownloaderMenu mcefInitMenu;
 
     @Inject(at = @At("HEAD"), method = "setScreen", cancellable = true)
     private void mcef$guardScreen(@Nullable Screen guiScreen, CallbackInfo ci) {
-        if (guiScreen instanceof MCEFDownloaderMenu || guiScreen instanceof MCEFInitializationErrorScreen) {
+        if (guiScreen instanceof MCEFDownloaderMenu) {
+            return;
+        }
+        if (guiScreen instanceof MCEFInitializationErrorScreen) {
+            MCEFBootstrap.markErrorScreenShown();
             return;
         }
 
         MCEFLifecycle.State state = MCEF.getLifecycleState();
-        if (state == MCEFLifecycle.State.INITIALIZED
-                || state == MCEFLifecycle.State.FAILED
-                || state == MCEFLifecycle.State.SHUTTING_DOWN
-                || state == MCEFLifecycle.State.TERMINATED) {
-            return;
+        switch (MCEFBootstrap.screenAction(state, MCEFBootstrap.isErrorScreenShown())) {
+            case ALLOW -> {
+            }
+            case SHOW_ERROR -> {
+                MCEFBootstrap.markErrorScreenShown();
+                setScreen(new MCEFInitializationErrorScreen(guiScreen));
+                ci.cancel();
+            }
+            case SHOW_PREPARING -> {
+                if (mcefInitMenu == null) {
+                    mcefInitMenu = new MCEFDownloaderMenu(guiScreen);
+                }
+                setScreen(mcefInitMenu);
+                ci.cancel();
+            }
         }
-
-        if (!mcefInitScreenShown) {
-            mcefInitScreenShown = true;
-            mcefInitMenu = new MCEFDownloaderMenu(guiScreen);
-        }
-
-        setScreen(mcefInitMenu);
-        ci.cancel();
     }
 }

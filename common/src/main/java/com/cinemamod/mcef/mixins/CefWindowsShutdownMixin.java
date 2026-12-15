@@ -20,7 +20,7 @@
 
 package com.cinemamod.mcef.mixins;
 
-import com.cinemamod.mcef.MCEF;
+import com.cinemamod.mcef.internal.MCEFBootstrap;
 import net.minecraft.client.Minecraft;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -32,6 +32,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public class CefWindowsShutdownMixin {
     @Inject(at = @At("HEAD"), method = "close")
     public void close(CallbackInfo ci) {
-        MCEF.shutdown();
+        MCEFBootstrap.shutdown();
     }
 }

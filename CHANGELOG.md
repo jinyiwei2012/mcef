@@ -2,7 +2,7 @@
 
 Notable changes to MCEF, newest first. Each section states the Minecraft version it targets.
 
-## Unreleased — Minecraft 1.20.1
+## 2.1.6-custom.2 — Minecraft 1.20.1 (2026-12-16)
 
 Work on top of `2.1.6-1.20.1`: the java-cef installation is verified and recoverable, initialization
 has an observable lifecycle, and the installer and browser internals were split up and cleaned.
@@ -47,6 +47,8 @@ has an observable lifecycle, and the installer and browser internals were split 
 - MIME detection ignores case, surrounding whitespace and a leading dot, and covers modern web assets
   (`woff2`, `wasm`, `webmanifest`, `avif`, source maps, `mjs`, ...).
 - The test source set can compile against the bundled java-cef API.
+- Internal download, archive, manifest, MIME and browser helpers were split up or table-driven to keep
+  every function at a cyclomatic complexity of at most 10; the public API is unchanged.
 
 ### Fixed
 
@@ -79,8 +81,17 @@ has an observable lifecycle, and the installer and browser internals were split 
   case-insensitive file systems, are duplicated, are links, or exceed the entry and size limits.
 - Transient network failures are retried with exponential backoff; checksum parsing and verification
   failures are never retried.
+- Archive extraction enforces the archive byte limit before reading entries and rejects Windows
+  reserved device names (`CON`, `NUL`, `COM1`, ...) in entry paths.
+- The HTTP fetcher only accepts `http`/`https` URLs and redirect targets; other schemes such as
+  `file:` fail as ordinary download errors so mirror fallback continues.
+- Manifest fast-path validation bounds the entry count, `mod://` provider runtime exceptions answer
+  with 404 instead of escaping into CEF callbacks, and cursor updates tolerate a missing listener.
 
 ### Build
 
-- Gradle wrapper updated.
+- Gradle wrapper pinned to 8.2, the version compatible with the NeoGradle 6.0.21 plugin used by the
+  Forge module (`net.neoforged.gradle` fails to apply under the 8.14.2 wrapper).
 - Tests build against the `jcef` source set output.
+- Forge (reobfuscated) and Fabric release jars are produced with Gradle 8.2; `:common:test` passes
+  164 tests with 0 failures, errors or skips.

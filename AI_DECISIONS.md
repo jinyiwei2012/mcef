@@ -298,3 +298,21 @@
 **验证方式**：Phase 0 基线 `:common:cleanTest :common:test` 实跑 87 项通过；各阶段依次 90→93→120→127→133→134→143→149→156→**159 项，0 失败/0 错误/0 跳过**（各阶段日志在 Temp opencode 目录，最终 `mcef-phase5-fix-test.log`）。每阶段独立审查均先暴露真实问题后修复通过：Phase 1 attempt 1 FAIL→2 PASS；Phase 2 FAIL→2 PASS；Phase 3 FAIL→FAIL→3 PASS；Phase 4 FAIL→2 PASS；Phase 5 FAIL→2 PASS。修复的真实缺陷包括 `MCEFBrowser.close(boolean)` 绕过清理、settings 并发保存冲突、`ModScheme` classloader 前导斜杠与 `contentLength=-1`、handler 注册表重入失败、关闭后 popup 缓存可重分配、QuickPlay 错误屏被覆盖或阻断 `ReceivingLevelScreen`、关闭后缓冲池回填、纹理上传辅助缺失、HTTPS 代理 CONNECT 5xx 不再重试等。未验证边界：Minecraft/真实 GL/JNI/CEF/外网/代理生产环境/Android 真机。
 
 **风险与回滚**：所有阶段按原子提交落在 `custom/1.20.1-offline`（可分阶段 revert）；公共 API 合同测试与既有下载/生命周期测试保持通过，未放宽断言。延期项：Phase 4c Android variant（依赖真机双 VM 证据）、`MCEFDownloader` 7 个构造器收敛、handler 异常计数、`RealmsLongRunningMcoTaskScreen` 放行评估、settings 写入合并次数测试、真实游戏运行验证。若任何改动被证明回归，可按阶段回退到对应 commit 而不影响其他阶段。
+
+## 2026-12-16 发版前安全/架构/复杂度审计
+
+**待定问题**：在最终打包发版前，如何处理审计发现的输入边界加固点与多个超阈值的圈复杂度函数。
+
+**背景约束**：不改变公开 API 与既有行为；只做可测试的局部拆分与明确的安全边界拒绝；复杂度门槛取 lizard 默认 15 更严格的口径 CCN≤10。
+
+**调研参考**：`lizard` 在 agent conda env 中可用；对 `common/fabric/neoforge` 62 个 main Java 文件、510 个函数统计，修复前 CCN>15 有 4 个、CCN>10 有 12 个（最高 `MIMEUtil.mimeFromExtension` 66，switch 查表被计入 CCN）。无项目自带 checkstyle/PMD 配置。
+
+**候选方案**
+1. 只记录复杂度不修：改动最小，但 4 个函数超过默认 15、12 个超过 10，作为发版门禁不合格。
+2. 全部拆分到函数级 CCN≤10，并同时修复审计发现的边界问题。
+
+**选择**：方案 2。`MIMEUtil` 改为不可变 Map 查表；`MCEFArchiveExtractor`/`MCEFInstallManifest`/`MCEFSha256`/`MCEFHttpFetcher`/`MCEFHttpRangeDownload`/`MCEFFrameQueue`/`MCEFDownloader`/`MCEFBrowser` 拆分辅助方法；同时补归档字节上限、Windows 保留设备名拒绝、HTTP 协议/重定向白名单、manifest 快路径 file.count 上限、ModScheme provider RuntimeException 404、cursor listener 判空。
+
+**验证方式**：`lizard` 复测 510 个 main 函数 max CCN=10、max NLOC=47、CCN>10 为 0；`:common:test` 实跑 164 项 0 失败/0 错误/0 跳过（日志 `mcef-audit-fix-test.log`）；新增/扩展测试覆盖保留设备名、归档字节上限、file/redirect 协议拒绝、provider 运行时异常与空 listener。
+
+**风险与回滚**：行为等价拆分依赖现有 164 项测试与公共 ABI 合同；未修复项（manifest 非签名、`validateFast` mtime/size 信任、FCLHostBridge 生产不校验哈希、默认个性化 mirror 域名、游戏内运行未验证）已记录在 `docs/REFACTOR_PLAN.md` §7.2。可独立回退 `3b7361b`/`af3fb61`。

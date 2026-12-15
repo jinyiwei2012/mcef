@@ -248,3 +248,32 @@
 
 - Phase 0–5 全部实现并通过各自独立审查门禁；累计新增/调整测试使 `:common:test` 从基线 87 项增至 **159 项，0 失败/0 错误/0 跳过**（`C:\Users\Administrator\AppData\Local\Temp\opencode\mcef-phase5-fix-test.log`）。
 - 明确延后/未做：Phase 4c Android variant（依赖真机双 VM 门禁）；`MCEFDownloader` 构造器收敛；handler 异常计数；`RealmsLongRunningMcoTaskScreen` 放行评估；`MCEFSettings` 写入合并计数测试；真实 Minecraft/GL/JNI/CEF 桌面运行验证；Android 真机/引擎构建。
+
+## 7. 发版前安全/架构/复杂度审计（2026-12-16）
+
+审计范围：`common/fabric/neoforge` 全部 main Java 源码（62 文件、510 函数）+ 下载/安装/网络/资源/生命周期攻击面；复杂度工具：`lizard`（agent conda env，Java 解析；CCN 计入 `if/for/while/case/catch/&&/||/?:`）。
+
+### 7.1 发现并已修复
+
+- 归档提取未检查归档文件自身字节上限：`extractTarGz` 现在先校验 `Files.size(archive) <= limits.maxArchiveBytes()`（下载层原有上限，补本地/直接调用防线）。
+- Windows 保留设备名（`CON`/`PRN`/`AUX`/`NUL`/`COM1-9`/`LPT1-9`/`CONIN$`/`CONOUT$`，含带扩展名）未拒绝：`validatePortablePath` 现拒绝，且新增对应测试（`console.txt` 等普通名不受影响）。
+- HTTP 协议边界：`openConnection` 现只接受 `http/https`，遇到 `file:` 等协议或重定向改为抛 `IOException("Unsupported URL protocol...")`，不再因强制转型产生未受控 `ClassCastException` 并阻断后续源回退；新增直连与 302 重定向测试。
+- `MCEFInstallManifest.matchesFileStamp` 快路径补 `file.count` 上限检查，与完整校验一致。
+- `ModScheme` 自定义 provider 抛出 `RuntimeException` 时按 404 处理并记录，避免逃逸到 CEF 回调；新增测试。
+- `MCEFBrowser.onCursorChange` 对可被设为 `null` 的 listener 判空；新增测试。
+- 复杂度：修复前 lizard 默认阈值（CCN>15）有 4 个函数超限：`MIMEUtil.mimeFromExtension` 66、`MCEFArchiveExtractor.extractTarGz` 25、`MCEFInstallManifest.validate` 24、`MCEFArchiveExtractor.validatePortablePath` 16；严格阈值（CCN>10）共 12 个。本轮拆分/表驱动化后：**510 个 main 函数 max CCN=10、max NLOC=47，CCN>10 为 0、CCN>15 为 0**；247 个 test 函数 max CCN=10、>10 为 0。采用门槛：CCN≤10（严于 lizard 默认 15）。
+
+### 7.2 未修复/需知悉的架构与剩余风险
+
+- manifest 不是签名；`validateFast` 依赖目录 mtime 与文件 size/mtime，本地可写攻击者可伪造；威胁模型依赖已下载内容来自 HTTPS checksum/内嵌 bootstrap 哈希（既有已记录边界）。
+- `FCLHostBridge` 生产调用只验证 `libfcl.so` 存在并 `System.load`，文件哈希绑定只在诊断 JAR 里做；Android 宿主路径由启动器控制（未改变）。
+- `MCEFSettings` 默认 mirror 为个性化域名（`mcef.luotianyi.xin` / `mcef-r2.luotianyi.xin`），公开分发前需确认运营与可访问性预期。
+- `MCEFBrowser` 仍继承 `CefBrowserOsr` 且保留约 530 行职责（4c Android variant 延后）；`MCEFDownloader` 仍保留 7 个构造器；`RealmsLongRunningMcoTaskScreen` 未放行；handler 异常计数未实现。
+- `ModScheme` 默认资源查找仍使用 `ModScheme.class.getClassLoader()`，真实 Forge/Fabric 多 classloader 资源可见性未在游戏内验证（已留 provider seam）。
+- 仅静态/单测验证；真实 Minecraft/GL/JNI/CEF/外网/生产代理/Android 真机未实测。
+- 发版构建现状：`:common:test` 可跑；`:neoforge:build` 失败于无法解析插件 `net.neoforged.gradle:6.0.+`（Gradle 8.14.2，当前网络/仓库配置下未命中），完整 Forge/Fabric 产物构建尚未取得证据。
+
+### 7.3 审计后验证
+
+- `:common:test` 实跑 **164 项，0 失败 / 0 错误 / 0 跳过**（日志 `C:\Users\Administrator\AppData\Local\Temp\opencode\mcef-audit-fix-test.log`）。
+- 提交：`3b7361b`（复杂度拆分）、`af3fb61`（安全/输入边界加固 + 测试）。

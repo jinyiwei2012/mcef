@@ -34,10 +34,6 @@ import org.cef.misc.CefAudioParameters;
 import org.cef.misc.DataPointer;
 import org.cef.network.CefRequest;
 
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -50,7 +46,7 @@ import java.util.function.Predicate;
  */
 public class MCEFClient implements CefLoadHandler, CefContextMenuHandler, CefDisplayHandler, CefAudioHandler {
     private final CefClient handle;
-    private final Map<Class<?>, List<?>> handlersByType = new HashMap<>();
+    private final MCEFHandlerRegistry handlers = new MCEFHandlerRegistry();
 
     public MCEFClient(CefClient cefClient) {
         handle = cefClient;
@@ -69,7 +65,7 @@ public class MCEFClient implements CefLoadHandler, CefContextMenuHandler, CefDis
      * {@code addHandler(CefLoadHandler.class, handler)}.
      */
     public <H> void addHandler(Class<H> handlerType, H handler) {
-        handlersOf(handlerType).add(handler);
+        handlers.add(handlerType, handler);
     }
 
     public void addLoadHandler(CefLoadHandler handler) {
@@ -88,26 +84,13 @@ public class MCEFClient implements CefLoadHandler, CefContextMenuHandler, CefDis
         addHandler(CefAudioHandler.class, handler);
     }
 
-    @SuppressWarnings("unchecked")
-    private <H> List<H> handlersOf(Class<H> handlerType) {
-        // Only addHandler writes to this map, so every value is a list of the keyed handler type.
-        return (List<H>) handlersByType.computeIfAbsent(handlerType, type -> new ArrayList<>());
-    }
-
     private <H> void dispatch(Class<H> handlerType, Consumer<H> event) {
-        for (H handler : handlersOf(handlerType)) {
-            event.accept(handler);
-        }
+        handlers.dispatch(handlerType, event);
     }
 
     /** Forwards a cancellable event and reports whether any handler consumed it. */
     private <H> boolean dispatchCancellable(Class<H> handlerType, Predicate<H> event) {
-        for (H handler : handlersOf(handlerType)) {
-            if (event.test(handler)) {
-                return true;
-            }
-        }
-        return false;
+        return handlers.dispatchCancellable(handlerType, event);
     }
 
     @Override

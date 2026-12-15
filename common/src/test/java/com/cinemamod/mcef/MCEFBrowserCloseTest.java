@@ -74,6 +74,28 @@ class MCEFBrowserCloseTest {
                 .noneMatch(method -> method.getName().equals("finalize")));
     }
 
+    @Test
+    void closeReleasesPopupBufferAndIgnoresLatePopupCallbacks() {
+        TestBrowser browser = new TestBrowser();
+        browser.setCursorChangeListener(id -> { });
+        browser.onPopupSize(null, new java.awt.Rectangle(0, 0, 10, 10));
+        assertTrue(browser.popupGraphics != null);
+        browser.onPopupShow(null, true);
+
+        browser.close(true);
+
+        assertTrue(browser.popupGraphics == null);
+        assertTrue(browser.popupSize == null);
+        assertTrue(!browser.showPopup);
+        assertTrue(!browser.popupDrawn);
+
+        browser.onPopupSize(null, new java.awt.Rectangle(0, 0, 64, 64));
+        browser.onPopupShow(null, true);
+        assertTrue(browser.popupGraphics == null);
+        assertTrue(browser.popupSize == null);
+        assertTrue(!browser.showPopup);
+    }
+
     private static final class TestBrowser extends MCEFBrowser {
         private final List<Runnable> scheduled;
 

@@ -83,10 +83,16 @@ class MCEFPopupBufferTest {
     void ignoresMissingBuffersAndEmptyDirtyRectSets() {
         ByteBuffer source = ByteBuffer.allocateDirect(16);
         ByteBuffer target = ByteBuffer.allocateDirect(16);
+        for (int i = 0; i < source.capacity(); i++) {
+            source.put(i, (byte) 1);
+            target.put(i, (byte) 9);
+        }
         MCEFPopupBuffer.copyDirtyRects(null, target, 2, new Rectangle[]{new Rectangle(0, 0, 1, 1)});
         MCEFPopupBuffer.copyDirtyRects(source, null, 2, new Rectangle[]{new Rectangle(0, 0, 1, 1)});
         MCEFPopupBuffer.copyDirtyRects(source, target, 2, null);
         MCEFPopupBuffer.copyDirtyRects(source, target, 2, new Rectangle[0]);
-        assertEquals(0, target.get(0));
+        for (int i = 0; i < target.capacity(); i++) {
+            assertEquals(9, target.get(i));
+        }
     }
 }

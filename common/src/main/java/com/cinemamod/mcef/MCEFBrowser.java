@@ -144,6 +144,9 @@ public class MCEFBrowser extends CefBrowserOsr {
     // Popups
     @Override
     public void onPopupShow(CefBrowser browser, boolean show) {
+        if (closed.get()) {
+            return;
+        }
         super.onPopupShow(browser, show);
         showPopup = show;
         if (!show) popupDrawn = false;
@@ -151,12 +154,17 @@ public class MCEFBrowser extends CefBrowserOsr {
 
     @Override
     public void onPopupSize(CefBrowser browser, Rectangle size) {
+        if (closed.get()) {
+            return;
+        }
         super.onPopupSize(browser, size);
-        popupGraphics = MCEFPopupBuffer.allocate(size);
-        if (popupGraphics == null) {
+        ByteBuffer allocated = MCEFPopupBuffer.allocate(size);
+        if (allocated == null) {
+            popupGraphics = null;
             popupSize = null;
             MCEF.getLogger().warn("Ignoring invalid java-cef popup size: {}", size);
         } else {
+            popupGraphics = allocated;
             popupSize = size;
         }
     }
@@ -484,6 +492,10 @@ public class MCEFBrowser extends CefBrowserOsr {
     }
 
     private void releaseGraphics() {
+        popupGraphics = null;
+        popupSize = null;
+        showPopup = false;
+        popupDrawn = false;
         try {
             renderer.cleanup();
         } catch (RuntimeException | LinkageError error) {

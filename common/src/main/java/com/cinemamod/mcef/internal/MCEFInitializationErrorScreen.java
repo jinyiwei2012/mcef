@@ -85,17 +85,33 @@ public final class MCEFInitializationErrorScreen extends Screen {
         if (error == null || error.isBlank()) {
             return List.of();
         }
-
+        int budget = Math.min(MAX_ERROR_LINES, detailLineBudget());
+        if (budget <= 0) {
+            return List.of();
+        }
         return font.split(Component.literal(error), maxDetailWidth()).stream()
-                .limit(MAX_ERROR_LINES)
+                .limit(budget)
                 .toList();
     }
 
     private List<FormattedCharSequence> getLogLines() {
+        int budget = detailLineBudget() - getErrorLines().size();
+        if (budget <= 0) {
+            return List.of();
+        }
         Component hint = Component.translatable("mcef.error.logs_hint", logsDirectory().toString());
         return font.split(hint, maxDetailWidth()).stream()
-                .limit(MAX_LOG_HINT_LINES)
+                .limit(Math.min(MAX_LOG_HINT_LINES, budget))
                 .toList();
+    }
+
+    /**
+     * Number of detail lines that fit before the three 20px buttons (plus their gaps and a small
+     * bottom margin) would leave the screen. Small scaled GUI heights must not push buttons off.
+     */
+    private int detailLineBudget() {
+        int available = height / 2 - 76;
+        return Math.max(0, available / Math.max(1, font.lineHeight));
     }
 
     private int maxDetailWidth() {

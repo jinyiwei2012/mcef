@@ -99,6 +99,16 @@ final class MCEFFrameQueue {
         if (closed) {
             return false;
         }
+        long frameBytes = validateFrame(source, width, height);
+        if (frameBytes > maxBytes) {
+            recordRejectedFrame();
+            return false;
+        }
+        ByteBuffer copy = copyFrame(source, (int) frameBytes);
+        return enqueue(copy, width, height, frameBytes);
+    }
+
+    private static long validateFrame(ByteBuffer source, int width, int height) {
         if (width <= 0 || height <= 0) {
             throw new IllegalArgumentException("Frame must have positive dimensions: " + width + "x" + height);
         }
@@ -116,24 +126,28 @@ final class MCEFFrameQueue {
             throw new IllegalArgumentException("Frame buffer holds " + source.capacity()
                     + " bytes, but " + width + "x" + height + " needs " + frameBytes);
         }
-        if (frameBytes > maxBytes) {
-            synchronized (this) {
-                if (!closed) {
-                    rejectedFrames++;
-                }
-            }
-            return false;
-        }
+        return frameBytes;
+    }
 
-        ByteBuffer copy = bufferPool.acquire((int) frameBytes);
+    private synchronized void recordRejectedFrame() {
+        if (!closed) {
+            rejectedFrames++;
+        }
+    }
+
+    private ByteBuffer copyFrame(ByteBuffer source, int frameBytes) {
+        ByteBuffer copy = bufferPool.acquire(frameBytes);
         ByteBuffer view = source.duplicate();
         view.clear();
-        view.limit((int) frameBytes);
+        view.limit(frameBytes);
         copy.clear();
-        copy.limit((int) frameBytes);
+        copy.limit(frameBytes);
         copy.put(view);
         copy.flip();
+        return copy;
+    }
 
+    private boolean enqueue(ByteBuffer copy, int width, int height, long frameBytes) {
         Frame frame = new Frame(this, copy, width, height);
         synchronized (this) {
             if (closed) {
@@ -142,17 +156,21 @@ final class MCEFFrameQueue {
             }
             frames.addLast(frame);
             queuedBytes += frameBytes;
-            while (frames.size() > maxFrames || queuedBytes > maxBytes) {
-                Frame dropped = frames.pollFirst();
-                if (dropped == null) {
-                    break;
-                }
-                queuedBytes -= dropped.byteSize();
-                droppedFrames++;
-                dropped.releaseBuffer();
-            }
+            dropOverflowingFrames();
         }
         return true;
+    }
+
+    private void dropOverflowingFrames() {
+        while (frames.size() > maxFrames || queuedBytes > maxBytes) {
+            Frame dropped = frames.pollFirst();
+            if (dropped == null) {
+                break;
+            }
+            queuedBytes -= dropped.byteSize();
+            droppedFrames++;
+            dropped.releaseBuffer();
+        }
     }
 
     /** Removes and returns the oldest pending frame, or {@code null} when nothing is queued. */

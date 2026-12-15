@@ -105,51 +105,23 @@ final class MCEFHttpRangeDownload {
             return MCEFHttpFetcher.downloadFile(urlString, outputFile, maximumBytes);
         }
         long length = contentLength(urlString);
-        if (length <= 0 || length > maximumBytes || !supportsRanges(urlString)) {
+        if (!canDownloadInParts(urlString, length, maximumBytes)) {
             return MCEFHttpFetcher.downloadFile(urlString, outputFile, maximumBytes);
         }
         MCEF.getLogger().info("Multi-part download {} ({} bytes, {} parts)", urlString, length, threads);
-        try (RandomAccessFile randomAccessFile = new RandomAccessFile(outputFile.toFile(), "rw")) {
-            randomAccessFile.setLength(length);
-        }
+        preallocate(outputFile, length);
         AtomicLong downloaded = new AtomicLong();
-        ExecutorService executor = Executors.newFixedThreadPool(threads, runnable -> {
-            Thread thread = new Thread(runnable, "mcef-download-part");
-            thread.setDaemon(true);
-            return thread;
-        });
+        ExecutorService executor = newPartExecutor(threads);
         List<Future<?>> futures = new ArrayList<>();
-        long partSize = (length + threads - 1) / threads;
-        try (FileChannel channel = FileChannel.open(outputFile, StandardOpenOption.WRITE)) {
-            for (int index = 0; index < threads; index++) {
-                long start = index * partSize;
-                long end = Math.min(length - 1, start + partSize - 1);
-                if (start > end) {
-                    break;
-                }
-                long partStart = start;
-                long partEnd = end;
-                futures.add(executor.submit(() -> {
-                    downloadRange(urlString, channel, partStart, partEnd, downloaded, length);
-                    return null;
-                }));
-            }
-            for (Future<?> future : futures) {
-                future.get();
-            }
+        try {
+            downloadParts(urlString, outputFile, length, threads, executor, futures, downloaded);
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
-            for (Future<?> future : futures) {
-                future.cancel(true);
-            }
-            executor.shutdownNow();
+            cancelParts(futures, executor);
             deleteQuietly(outputFile);
             throw new IOException("Interrupted while downloading " + urlString, error);
         } catch (Exception error) {
-            for (Future<?> future : futures) {
-                future.cancel(true);
-            }
-            executor.shutdownNow();
+            cancelParts(futures, executor);
             deleteQuietly(outputFile);
             MCEF.getLogger().warn("Multi-part download failed, falling back to single connection", error);
             return MCEFHttpFetcher.downloadFile(urlString, outputFile, maximumBytes);
@@ -157,6 +129,60 @@ final class MCEFHttpRangeDownload {
             executor.shutdown();
         }
         return MCEFSha256.sha256(outputFile);
+    }
+
+    private static boolean canDownloadInParts(String urlString, long length, long maximumBytes) {
+        return length > 0 && length <= maximumBytes && supportsRanges(urlString);
+    }
+
+    private static void preallocate(Path outputFile, long length) throws IOException {
+        try (RandomAccessFile randomAccessFile = new RandomAccessFile(outputFile.toFile(), "rw")) {
+            randomAccessFile.setLength(length);
+        }
+    }
+
+    private static ExecutorService newPartExecutor(int threads) {
+        return Executors.newFixedThreadPool(threads, runnable -> {
+            Thread thread = new Thread(runnable, "mcef-download-part");
+            thread.setDaemon(true);
+            return thread;
+        });
+    }
+
+    private static void downloadParts(String urlString, Path outputFile, long length, int threads,
+                                      ExecutorService executor, List<Future<?>> futures,
+                                      AtomicLong downloaded) throws Exception {
+        long partSize = (length + threads - 1) / threads;
+        try (FileChannel channel = FileChannel.open(outputFile, StandardOpenOption.WRITE)) {
+            submitParts(urlString, length, threads, partSize, channel, executor, futures, downloaded);
+            for (Future<?> future : futures) {
+                future.get();
+            }
+        }
+    }
+
+    private static void submitParts(String urlString, long length, int threads, long partSize, FileChannel channel,
+                                    ExecutorService executor, List<Future<?>> futures, AtomicLong downloaded) {
+        for (int index = 0; index < threads; index++) {
+            long start = index * partSize;
+            long end = Math.min(length - 1, start + partSize - 1);
+            if (start > end) {
+                break;
+            }
+            long partStart = start;
+            long partEnd = end;
+            futures.add(executor.submit(() -> {
+                downloadRange(urlString, channel, partStart, partEnd, downloaded, length);
+                return null;
+            }));
+        }
+    }
+
+    private static void cancelParts(List<Future<?>> futures, ExecutorService executor) {
+        for (Future<?> future : futures) {
+            future.cancel(true);
+        }
+        executor.shutdownNow();
     }
 
     private static void downloadRange(String urlString, FileChannel channel, long start, long end,

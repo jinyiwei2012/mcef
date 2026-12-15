@@ -59,25 +59,36 @@ final class MCEFSha256 {
             lastLine--;
         }
 
-        if (firstLine == lastLine && firstLine < lines.length) {
-            Matcher bareChecksum = BARE_CHECKSUM_PATTERN.matcher(lines[firstLine]);
-            if (bareChecksum.matches()) {
-                return bareChecksum.group(1).toUpperCase(Locale.ROOT);
-            }
-            Matcher sha256Sum = SHA_256_SUM_PATTERN.matcher(lines[firstLine]);
-            if (sha256Sum.matches()) {
-                return sha256Sum.group(1).toUpperCase(Locale.ROOT);
-            }
-        } else if (lastLine - firstLine == 2
-                && POWERSHELL_HEADER_PATTERN.matcher(lines[firstLine]).matches()
-                && POWERSHELL_SEPARATOR_PATTERN.matcher(lines[firstLine + 1]).matches()) {
-            Matcher powershellChecksum = POWERSHELL_CHECKSUM_PATTERN.matcher(lines[lastLine]);
-            if (powershellChecksum.matches()) {
-                return powershellChecksum.group(1).toUpperCase(Locale.ROOT);
-            }
+        String parsed = tryParseSingleLine(lines, firstLine, lastLine);
+        if (parsed == null) {
+            parsed = tryParsePowerShell(lines, firstLine, lastLine);
         }
+        if (parsed == null) {
+            throw new MalformedChecksumException("Checksum content has an unsupported format");
+        }
+        return parsed;
+    }
 
-        throw new MalformedChecksumException("Checksum content has an unsupported format");
+    private static String tryParseSingleLine(String[] lines, int firstLine, int lastLine) {
+        if (firstLine != lastLine || firstLine >= lines.length) {
+            return null;
+        }
+        Matcher bareChecksum = BARE_CHECKSUM_PATTERN.matcher(lines[firstLine]);
+        if (bareChecksum.matches()) {
+            return bareChecksum.group(1).toUpperCase(Locale.ROOT);
+        }
+        Matcher sha256Sum = SHA_256_SUM_PATTERN.matcher(lines[firstLine]);
+        return sha256Sum.matches() ? sha256Sum.group(1).toUpperCase(Locale.ROOT) : null;
+    }
+
+    private static String tryParsePowerShell(String[] lines, int firstLine, int lastLine) {
+        if (lastLine - firstLine != 2
+                || !POWERSHELL_HEADER_PATTERN.matcher(lines[firstLine]).matches()
+                || !POWERSHELL_SEPARATOR_PATTERN.matcher(lines[firstLine + 1]).matches()) {
+            return null;
+        }
+        Matcher checksum = POWERSHELL_CHECKSUM_PATTERN.matcher(lines[lastLine]);
+        return checksum.matches() ? checksum.group(1).toUpperCase(Locale.ROOT) : null;
     }
 
     static String sha256(Path path) throws IOException {

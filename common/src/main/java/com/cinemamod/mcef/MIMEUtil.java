@@ -21,6 +21,7 @@
 package com.cinemamod.mcef;
 
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * Maps file extensions to media types.
@@ -32,6 +33,99 @@ import java.util.Locale;
  * mod ships assets that are not covered yet.
  */
 public final class MIMEUtil {
+    private static final Map<String, String> MIME_TYPES = Map.ofEntries(
+            // Documents and data
+            Map.entry("htm", "text/html"),
+            Map.entry("html", "text/html"),
+            Map.entry("css", "text/css"),
+            Map.entry("js", "text/javascript"),
+            Map.entry("mjs", "text/javascript"),
+            Map.entry("json", "application/json"),
+            Map.entry("map", "application/json"),
+            Map.entry("jsonml", "application/jsonml+json"),
+            Map.entry("xml", "text/xml"),
+            Map.entry("txt", "text/plain"),
+            Map.entry("csv", "text/csv"),
+            Map.entry("tsv", "text/tab-separated-values"),
+            Map.entry("md", "text/markdown"),
+            Map.entry("yaml", "text/yaml"),
+            Map.entry("yml", "text/yaml"),
+            Map.entry("pdf", "application/pdf"),
+            Map.entry("webmanifest", "application/manifest+json"),
+            Map.entry("wasm", "application/wasm"),
+            Map.entry("jar", "application/java-archive"),
+            Map.entry("ser", "application/java-serialized-object"),
+            Map.entry("class", "application/java-vm"),
+            Map.entry("wad", "application/x-doom"),
+            // Archives
+            Map.entry("xz", "application/x-xz"),
+            Map.entry("tar", "application/x-tar"),
+            Map.entry("cpio", "application/x-cpio"),
+            Map.entry("7z", "application/x-7z-compressed"),
+            Map.entry("zip", "application/zip"),
+            // Images
+            Map.entry("png", "image/png"),
+            Map.entry("apng", "image/apng"),
+            Map.entry("jpg", "image/jpeg"),
+            Map.entry("jpeg", "image/jpeg"),
+            Map.entry("gif", "image/gif"),
+            Map.entry("bmp", "image/bmp"),
+            Map.entry("ico", "image/x-icon"),
+            Map.entry("webp", "image/webp"),
+            Map.entry("avif", "image/avif"),
+            Map.entry("tif", "image/tiff"),
+            Map.entry("tiff", "image/tiff"),
+            Map.entry("svg", "image/svg+xml"),
+            // Fonts
+            Map.entry("woff", "font/woff"),
+            Map.entry("woff2", "font/woff2"),
+            Map.entry("ttf", "font/ttf"),
+            Map.entry("otf", "font/otf"),
+            Map.entry("ttc", "font/collection"),
+            Map.entry("eot", "application/vnd.ms-fontobject"),
+            // Audio
+            Map.entry("oga", "audio/ogg"),
+            Map.entry("ogg", "audio/ogg"),
+            Map.entry("spx", "audio/ogg"),
+            Map.entry("opus", "audio/opus"),
+            Map.entry("wav", "audio/wav"),
+            Map.entry("flac", "audio/flac"),
+            Map.entry("weba", "audio/webm"),
+            Map.entry("m4a", "audio/mp4"),
+            Map.entry("mp4a", "audio/mp4"),
+            Map.entry("mid", "audio/midi"),
+            Map.entry("midi", "audio/midi"),
+            Map.entry("kar", "audio/midi"),
+            Map.entry("rmi", "audio/midi"),
+            Map.entry("mpga", "audio/mpeg"),
+            Map.entry("mp2", "audio/mpeg"),
+            Map.entry("mp2a", "audio/mpeg"),
+            Map.entry("mp3", "audio/mpeg"),
+            Map.entry("mp3a", "audio/mpeg"),
+            Map.entry("m2a", "audio/mpeg"),
+            // Video
+            Map.entry("mp4", "video/mp4"),
+            Map.entry("mp4v", "video/mp4"),
+            Map.entry("mpg4", "video/mp4"),
+            Map.entry("mpeg", "video/mpeg"),
+            Map.entry("mpg", "video/mpeg"),
+            Map.entry("mpe", "video/mpeg"),
+            Map.entry("m1v", "video/mpeg"),
+            Map.entry("m2v", "video/mpeg"),
+            Map.entry("jpgv", "video/jpeg"),
+            Map.entry("h264", "video/h264"),
+            Map.entry("h261", "video/h261"),
+            Map.entry("h263", "video/h263"),
+            Map.entry("webm", "video/webm"),
+            Map.entry("flv", "video/flv"),
+            Map.entry("m4v", "video/m4v"),
+            Map.entry("mkv", "video/x-matroska"),
+            Map.entry("avi", "video/x-msvideo"),
+            Map.entry("qt", "video/quicktime"),
+            Map.entry("mov", "video/quicktime"),
+            Map.entry("ogv", "video/ogg"),
+            Map.entry("m3u8", "application/vnd.apple.mpegurl"));
+
     private MIMEUtil() {
     }
 
@@ -51,76 +145,6 @@ public final class MIMEUtil {
             start++;
         }
         if (start == normalized.length()) return null;
-
-        return switch (normalized.substring(start)) {
-            // Documents and data
-            case "htm", "html" -> "text/html";
-            case "css" -> "text/css";
-            case "js", "mjs" -> "text/javascript";
-            case "json", "map" -> "application/json";
-            case "jsonml" -> "application/jsonml+json";
-            case "xml" -> "text/xml";
-            case "txt" -> "text/plain";
-            case "csv" -> "text/csv";
-            case "tsv" -> "text/tab-separated-values";
-            case "md" -> "text/markdown";
-            case "yaml", "yml" -> "text/yaml";
-            case "pdf" -> "application/pdf";
-            case "webmanifest" -> "application/manifest+json";
-            case "wasm" -> "application/wasm";
-            case "jar" -> "application/java-archive";
-            case "ser" -> "application/java-serialized-object";
-            case "class" -> "application/java-vm";
-            case "wad" -> "application/x-doom";
-            // Archives
-            case "xz" -> "application/x-xz";
-            case "tar" -> "application/x-tar";
-            case "cpio" -> "application/x-cpio";
-            case "7z" -> "application/x-7z-compressed";
-            case "zip" -> "application/zip";
-            // Images
-            case "png" -> "image/png";
-            case "apng" -> "image/apng";
-            case "jpg", "jpeg" -> "image/jpeg";
-            case "gif" -> "image/gif";
-            case "bmp" -> "image/bmp";
-            case "ico" -> "image/x-icon";
-            case "webp" -> "image/webp";
-            case "avif" -> "image/avif";
-            case "tif", "tiff" -> "image/tiff";
-            case "svg" -> "image/svg+xml";
-            // Fonts
-            case "woff" -> "font/woff";
-            case "woff2" -> "font/woff2";
-            case "ttf" -> "font/ttf";
-            case "otf" -> "font/otf";
-            case "ttc" -> "font/collection";
-            case "eot" -> "application/vnd.ms-fontobject";
-            // Audio
-            case "oga", "ogg", "spx" -> "audio/ogg";
-            case "opus" -> "audio/opus";
-            case "wav" -> "audio/wav";
-            case "flac" -> "audio/flac";
-            case "weba" -> "audio/webm";
-            case "m4a", "mp4a" -> "audio/mp4";
-            case "mid", "midi", "kar", "rmi" -> "audio/midi";
-            case "mpga", "mp2", "mp2a", "mp3", "mp3a", "m2a" -> "audio/mpeg";
-            // Video
-            case "mp4", "mp4v", "mpg4" -> "video/mp4";
-            case "mpeg", "mpg", "mpe", "m1v", "m2v" -> "video/mpeg";
-            case "jpgv" -> "video/jpeg";
-            case "h264" -> "video/h264";
-            case "h261" -> "video/h261";
-            case "h263" -> "video/h263";
-            case "webm" -> "video/webm";
-            case "flv" -> "video/flv";
-            case "m4v" -> "video/m4v";
-            case "mkv" -> "video/x-matroska";
-            case "avi" -> "video/x-msvideo";
-            case "qt", "mov" -> "video/quicktime";
-            case "ogv" -> "video/ogg";
-            case "m3u8" -> "application/vnd.apple.mpegurl";
-            default -> null;
-        };
+        return MIME_TYPES.get(normalized.substring(start));
     }
 }

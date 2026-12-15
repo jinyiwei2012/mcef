@@ -120,58 +120,74 @@ public class MCEFDownloader {
                 if (!installationLock.isValid()) {
                     throw new IOException("Failed to retain java-cef installation lock");
                 }
-                transaction.recoverInterruptedInstall();
-                boolean fastVerify = settings == null || settings.isFastVerify();
-                if (verifyInstalled(librariesDirectory, null, fastVerify)) {
-                    return;
-                }
-                if (skipDownload) {
-                    throw new IOException("skip-download is enabled, but the installed java-cef build is missing "
-                            + "or does not have a valid integrity manifest. Disable skip-download once to create "
-                            + "a verified installation; do not generate a manifest from arbitrary copied files");
-                }
-
-                if (tryInstallFromLocalArchive(transaction, librariesDirectory)) {
-                    return;
-                }
-
-                List<MCEFDownloadSource> sources = sources();
-                if (sources.isEmpty()) {
-                    throw new IOException("No java-cef download sources are configured");
-                }
-                List<String> failures = new ArrayList<>();
-                for (MCEFDownloadSource source : sources) {
-                    try {
-                        MCEFDownloadListener.INSTANCE.setTask("Checking " + source.name());
-                        String expectedArchiveHash = MCEFHttpFetcher.retryTransient(
-                                () -> MCEFHttpFetcher.downloadChecksum(
-                                        source.checksumUrl(javaCefCommitHash, platform),
-                                        allowInsecureChecksumForTests));
-                        if (verifyInstalled(librariesDirectory, expectedArchiveHash, fastVerify)) {
-                            return;
-                        }
-                        long probeBytes = settings == null ? 1_048_576L : settings.getProbeBytes();
-                        int probeTimeoutMs = settings == null ? 10_000 : settings.getProbeTimeoutMs();
-                        if (!MCEFHttpRangeDownload.probe(source.archiveUrl(javaCefCommitHash, platform),
-                                probeBytes, probeTimeoutMs)) {
-                            failures.add(source.name() + ": probe failed");
-                            MCEF.getLogger().warn("java-cef source {} did not pass the probe, trying next source",
-                                    source.name());
-                            continue;
-                        }
-                        int threads = settings == null ? 1 : settings.getDownloadThreads();
-                        installVerifiedBuild(transaction, librariesDirectory, expectedArchiveHash,
-                                source.archiveUrl(javaCefCommitHash, platform), threads);
-                        return;
-                    } catch (IOException error) {
-                        failures.add(source.name() + ": " + error.getMessage());
-                        MCEF.getLogger().warn("java-cef source {} failed", source.name(), error);
-                    }
-                }
-                throw new IOException("Unable to install java-cef from any source: "
-                        + String.join("; ", failures));
+                ensureBuildLocked(transaction, librariesDirectory, skipDownload);
             }
         }
+    }
+
+    private void ensureBuildLocked(MCEFInstallTransaction transaction, Path librariesDirectory, boolean skipDownload)
+            throws IOException {
+        transaction.recoverInterruptedInstall();
+        boolean fastVerify = settings == null || settings.isFastVerify();
+        if (verifyInstalled(librariesDirectory, null, fastVerify)) {
+            return;
+        }
+        if (skipDownload) {
+            throw new IOException("skip-download is enabled, but the installed java-cef build is missing "
+                    + "or does not have a valid integrity manifest. Disable skip-download once to create "
+                    + "a verified installation; do not generate a manifest from arbitrary copied files");
+        }
+        if (tryInstallFromLocalArchive(transaction, librariesDirectory)) {
+            return;
+        }
+        installFromSources(transaction, librariesDirectory, fastVerify);
+    }
+
+    private void installFromSources(MCEFInstallTransaction transaction, Path librariesDirectory,
+                                    boolean fastVerify) throws IOException {
+        List<MCEFDownloadSource> sources = sources();
+        if (sources.isEmpty()) {
+            throw new IOException("No java-cef download sources are configured");
+        }
+        List<String> failures = new ArrayList<>();
+        for (MCEFDownloadSource source : sources) {
+            try {
+                if (tryInstallFromSource(transaction, librariesDirectory, fastVerify, source)) {
+                    return;
+                }
+            } catch (IOException error) {
+                failures.add(source.name() + ": " + error.getMessage());
+                MCEF.getLogger().warn("java-cef source {} failed", source.name(), error);
+            }
+        }
+        throw new IOException("Unable to install java-cef from any source: " + String.join("; ", failures));
+    }
+
+    private boolean tryInstallFromSource(MCEFInstallTransaction transaction, Path librariesDirectory,
+                                         boolean fastVerify, MCEFDownloadSource source) throws IOException {
+        MCEFDownloadListener.INSTANCE.setTask("Checking " + source.name());
+        String expectedArchiveHash = MCEFHttpFetcher.retryTransient(
+                () -> MCEFHttpFetcher.downloadChecksum(
+                        source.checksumUrl(javaCefCommitHash, platform),
+                        allowInsecureChecksumForTests));
+        if (verifyInstalled(librariesDirectory, expectedArchiveHash, fastVerify)) {
+            return true;
+        }
+        if (!probeSource(source)) {
+            MCEF.getLogger().warn("java-cef source {} did not pass the probe, trying next source", source.name());
+            throw new IOException("probe failed");
+        }
+        int threads = settings == null ? 1 : settings.getDownloadThreads();
+        installVerifiedBuild(transaction, librariesDirectory, expectedArchiveHash,
+                source.archiveUrl(javaCefCommitHash, platform), threads);
+        return true;
+    }
+
+    private boolean probeSource(MCEFDownloadSource source) {
+        long probeBytes = settings == null ? 1_048_576L : settings.getProbeBytes();
+        int probeTimeoutMs = settings == null ? 10_000 : settings.getProbeTimeoutMs();
+        return MCEFHttpRangeDownload.probe(source.archiveUrl(javaCefCommitHash, platform),
+                probeBytes, probeTimeoutMs);
     }
 
     private static Path resolveLibrariesDirectory() throws IOException {

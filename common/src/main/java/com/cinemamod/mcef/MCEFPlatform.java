@@ -21,6 +21,7 @@
 package com.cinemamod.mcef;
 
 import java.util.Locale;
+import java.util.Map;
 
 public enum MCEFPlatform {
     LINUX_AMD64,
@@ -31,6 +32,17 @@ public enum MCEFPlatform {
     MACOS_ARM64,
     ANDROID_AMD64,
     ANDROID_ARM64;
+
+    private static final Map<OsFamily, MCEFPlatform> AMD64_PLATFORMS = Map.of(
+            OsFamily.LINUX, LINUX_AMD64,
+            OsFamily.WINDOWS, WINDOWS_AMD64,
+            OsFamily.MACOS, MACOS_AMD64,
+            OsFamily.ANDROID, ANDROID_AMD64);
+    private static final Map<OsFamily, MCEFPlatform> ARM64_PLATFORMS = Map.of(
+            OsFamily.LINUX, LINUX_ARM64,
+            OsFamily.WINDOWS, WINDOWS_ARM64,
+            OsFamily.MACOS, MACOS_ARM64,
+            OsFamily.ANDROID, ANDROID_ARM64);
 
     private enum OsFamily {
         LINUX,
@@ -93,25 +105,20 @@ public enum MCEFPlatform {
         String os = normalize(osName);
         String version = normalize(osVersion);
         String arch = normalize(architectureName);
-        OsFamily family = osFamily(os, version);
+        return platformFor(architecture(arch), osFamily(os, version), os, arch);
+    }
 
-        return switch (architecture(arch)) {
-            case AMD64 -> switch (family) {
-                case LINUX -> LINUX_AMD64;
-                case WINDOWS -> WINDOWS_AMD64;
-                case MACOS -> MACOS_AMD64;
-                case ANDROID -> ANDROID_AMD64;
-                case UNKNOWN -> throw unsupported(os, arch);
-            };
-            case ARM64 -> switch (family) {
-                case LINUX -> LINUX_ARM64;
-                case WINDOWS -> WINDOWS_ARM64;
-                case MACOS -> MACOS_ARM64;
-                case ANDROID -> ANDROID_ARM64;
-                case UNKNOWN -> throw unsupported(os, arch);
-            };
+    private static MCEFPlatform platformFor(Architecture architecture, OsFamily family, String os, String arch) {
+        Map<OsFamily, MCEFPlatform> platforms = switch (architecture) {
+            case AMD64 -> AMD64_PLATFORMS;
+            case ARM64 -> ARM64_PLATFORMS;
             case UNKNOWN -> throw unsupported(os, arch);
         };
+        MCEFPlatform platform = platforms.get(family);
+        if (platform == null) {
+            throw unsupported(os, arch);
+        }
+        return platform;
     }
 
     private static String normalize(String value) {

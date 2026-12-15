@@ -30,6 +30,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Properties;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -274,16 +275,25 @@ public class MCEFSettings {
             properties.setProperty("browser-pool-timeout-ms", Long.toString(browserPoolTimeoutMs));
             if (userAgent != null) properties.setProperty("user-agent", userAgent);
             properties.setProperty("use-cache", Boolean.toString(useCache));
-        }
-        Files.createDirectories(path.getParent());
-        Path temporary = path.resolveSibling(path.getFileName() + ".tmp");
-        try (OutputStream output = Files.newOutputStream(temporary)) {
-            properties.store(output, null);
-        }
-        try {
-            Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (AtomicMoveNotSupportedException error) {
-            Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING);
+
+            Files.createDirectories(path.getParent());
+            Path temporary = path.resolveSibling(path.getFileName() + ".tmp-" + UUID.randomUUID());
+            try {
+                try (OutputStream output = Files.newOutputStream(temporary)) {
+                    properties.store(output, null);
+                }
+                try {
+                    Files.move(temporary, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } catch (AtomicMoveNotSupportedException error) {
+                    Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING);
+                }
+            } finally {
+                try {
+                    Files.deleteIfExists(temporary);
+                } catch (IOException ignored) {
+                    // A leftover temp file must not mask the original save failure.
+                }
+            }
         }
     }
 

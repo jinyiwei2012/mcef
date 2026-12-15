@@ -1,0 +1,11 @@
+{
+  "mcef.downloader.title": "正在准备 MCEF",
+  "mcef.downloader.preparing": "正在准备 Chromium 运行库，请稍候...",
+  "mcef.error.title": "MCEF 不可用",
+  "mcef.error.message": "MCEF 初始化失败，相关功能将无法使用。",
+  "mcef.error.continue": "你可以返回继续游戏，或关闭游戏。",
+  "mcef.error.logs_hint": "日志目录：%s",
+  "mcef.error.button.logs": "查看日志",
+  "mcef.error.button.back": "返回",
+  "mcef.error.button.quit": "退出游戏"
+}

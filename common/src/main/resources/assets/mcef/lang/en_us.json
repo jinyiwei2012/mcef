@@ -1,0 +1,11 @@
+{
+  "mcef.downloader.title": "Preparing MCEF",
+  "mcef.downloader.preparing": "Preparing Chromium runtime, please wait...",
+  "mcef.error.title": "MCEF Unavailable",
+  "mcef.error.message": "MCEF failed to initialize; related features will be unavailable.",
+  "mcef.error.continue": "You can go back and keep playing, or close the game.",
+  "mcef.error.logs_hint": "Logs: %s",
+  "mcef.error.button.logs": "Open Logs",
+  "mcef.error.button.back": "Back",
+  "mcef.error.button.quit": "Quit Game"
+}

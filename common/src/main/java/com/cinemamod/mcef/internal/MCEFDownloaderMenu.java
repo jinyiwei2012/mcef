@@ -29,8 +29,8 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 
 public class MCEFDownloaderMenu extends Screen {
-    private static final Component TITLE = Component.literal("正在准备 MCEF");
-    private static final Component PREPARING = Component.literal("正在准备 Chromium 运行库，请稍候...");
+    private static final Component TITLE = Component.translatable("mcef.downloader.title");
+    private static final Component PREPARING = Component.translatable("mcef.downloader.preparing");
 
     private final Screen previousScreen;
     private boolean leaving;

@@ -33,7 +33,9 @@ import java.nio.file.Path;
 import java.util.List;
 
 public final class MCEFInitializationErrorScreen extends Screen {
-    private static final Component TITLE = Component.literal("MCEF 不可用");
+    private static final Component TITLE = Component.translatable("mcef.error.title");
+    private static final int MAX_ERROR_LINES = 4;
+    private static final int MAX_LOG_HINT_LINES = 2;
     private final Screen previousScreen;
 
     public MCEFInitializationErrorScreen(Screen previousScreen) {
@@ -45,20 +47,29 @@ public final class MCEFInitializationErrorScreen extends Screen {
     protected void init() {
         int buttonWidth = 180;
         int left = width / 2 - buttonWidth / 2;
-        int detailBottom = height / 2 - 8 + getErrorLines().size() * font.lineHeight;
+        int detailBottom = height / 2 - 8 + detailLineCount() * font.lineHeight;
         int top = Math.max(height / 2 + 12, detailBottom + 12);
 
-        addRenderableWidget(Button.builder(Component.literal("查看日志"), button -> openLogs())
+        addRenderableWidget(Button.builder(Component.translatable("mcef.error.button.logs"), button -> openLogs())
                 .bounds(left, top, buttonWidth, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("返回"), button -> returnToPreviousScreen())
+        addRenderableWidget(Button.builder(Component.translatable("mcef.error.button.back"),
+                        button -> returnToPreviousScreen())
                 .bounds(left, top + 24, buttonWidth, 20).build());
-        addRenderableWidget(Button.builder(Component.literal("退出游戏"), button -> Minecraft.getInstance().stop())
+        addRenderableWidget(Button.builder(Component.translatable("mcef.error.button.quit"),
+                        button -> Minecraft.getInstance().stop())
                 .bounds(left, top + 48, buttonWidth, 20).build());
     }
 
+    private int detailLineCount() {
+        return getErrorLines().size() + getLogLines().size();
+    }
+
+    private Path logsDirectory() {
+        return Minecraft.getInstance().gameDirectory.toPath().resolve("logs");
+    }
+
     private void openLogs() {
-        Path logs = Minecraft.getInstance().gameDirectory.toPath().resolve("logs");
-        Util.getPlatform().openFile(logs.toFile());
+        Util.getPlatform().openFile(logsDirectory().toFile());
     }
 
     private void returnToPreviousScreen() {
@@ -75,9 +86,20 @@ public final class MCEFInitializationErrorScreen extends Screen {
             return List.of();
         }
 
-        String detail = error.length() > 100 ? error.substring(0, 100) + "..." : error;
-        int maxWidth = Math.max(120, Math.min(300, width - 24));
-        return font.split(Component.literal(detail), maxWidth).stream().limit(3).toList();
+        return font.split(Component.literal(error), maxDetailWidth()).stream()
+                .limit(MAX_ERROR_LINES)
+                .toList();
+    }
+
+    private List<FormattedCharSequence> getLogLines() {
+        Component hint = Component.translatable("mcef.error.logs_hint", logsDirectory().toString());
+        return font.split(hint, maxDetailWidth()).stream()
+                .limit(MAX_LOG_HINT_LINES)
+                .toList();
+    }
+
+    private int maxDetailWidth() {
+        return Math.max(120, Math.min(300, width - 24));
     }
 
     @Override
@@ -85,14 +107,18 @@ public final class MCEFInitializationErrorScreen extends Screen {
         renderBackground(graphics);
         int center = width / 2;
         graphics.drawCenteredString(font, title, center, height / 2 - 62, 0xFFFFFF);
-        graphics.drawCenteredString(font, Component.literal("MCEF 初始化失败，相关功能将无法使用。"), center,
+        graphics.drawCenteredString(font, Component.translatable("mcef.error.message"), center,
                 height / 2 - 40, 0xE0E0E0);
-        graphics.drawCenteredString(font, Component.literal("你可以返回继续游戏，或关闭游戏。"), center,
+        graphics.drawCenteredString(font, Component.translatable("mcef.error.continue"), center,
                 height / 2 - 26, 0xE0E0E0);
-        List<FormattedCharSequence> errorLines = getErrorLines();
-        for (int i = 0; i < errorLines.size(); i++) {
-            graphics.drawCenteredString(font, errorLines.get(i), center,
-                    height / 2 - 8 + i * font.lineHeight, 0xFFAAAA);
+        int detailY = height / 2 - 8;
+        for (FormattedCharSequence line : getErrorLines()) {
+            graphics.drawCenteredString(font, line, center, detailY, 0xFFAAAA);
+            detailY += font.lineHeight;
+        }
+        for (FormattedCharSequence line : getLogLines()) {
+            graphics.drawCenteredString(font, line, center, detailY, 0xFFAAAA);
+            detailY += font.lineHeight;
         }
         super.render(graphics, mouseX, mouseY, partialTick);
     }

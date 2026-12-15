@@ -39,39 +39,81 @@ public class ModScheme implements CefResourceHandler {
     private static final int STATUS_OK = 200;
     private static final int STATUS_NOT_FOUND = 404;
 
+    /** Opens a resource from a mod's {@code /assets/<mod>/html} directory. */
+    @FunctionalInterface
+    interface ResourceProvider {
+        InputStream open(String mod, String location) throws IOException;
+    }
+
     private String contentType = null;
     private InputStream is = null;
     private int status = STATUS_OK;
     private String statusText = "OK";
 
     private final String url;
+    private final ResourceProvider resourceProvider;
 
     public ModScheme(String url) {
+        this(url, ModScheme::openDefaultResource);
+    }
+
+    ModScheme(String url, ResourceProvider resourceProvider) {
         this.url = url;
+        this.resourceProvider = resourceProvider;
+    }
+
+    private static InputStream openDefaultResource(String mod, String location) {
+        ClassLoader classLoader = ModScheme.class.getClassLoader();
+        InputStream input = classLoader.getResourceAsStream(resourcePath(mod, location));
+        if (input == null) {
+            String lowerMod = mod.toLowerCase(Locale.US);
+            String lowerLocation = location.toLowerCase(Locale.US);
+            if (!lowerMod.equals(mod) || !lowerLocation.equals(location)) {
+                input = classLoader.getResourceAsStream(resourcePath(lowerMod, lowerLocation));
+            }
+        }
+        return input;
+    }
+
+    private static String resourcePath(String mod, String location) {
+        return "/assets/" + mod + "/html/" + location;
     }
 
     @Override
     public boolean processRequest(CefRequest cefRequest, CefCallback cefCallback) {
-        String url = this.url.substring("mod://".length());
+        closeStream();
+        status = STATUS_OK;
+        statusText = "OK";
+        contentType = null;
 
-        int pos = url.indexOf('/');
+        if (!url.startsWith("mod://")) {
+            LOGGER.warn("Invalid URL: {}", url);
+            cefCallback.cancel();
+            return false;
+        }
+        String resource = url.substring("mod://".length());
+
+        int pos = resource.indexOf('/');
         if (pos < 0) {
             cefCallback.cancel();
             return false;
         }
 
-        String mod = removeSlashes(url.substring(0, pos));
-        String loc = removeSlashes(url.substring(pos + 1));
+        String mod = removeSlashes(resource.substring(0, pos));
+        String loc = removeSlashes(resource.substring(pos + 1));
 
-        if (mod.length() <= 0 || loc.length() <= 0 || mod.charAt(0) == '.' || loc.charAt(0) == '.') {
+        if (!isSafeModId(mod) || !isSafeResourcePath(loc)) {
             LOGGER.warn("Invalid URL: {}", url);
             cefCallback.cancel();
             return false;
         }
 
-        // TODO: this may or may not require forge/fabric specific code?
-//        is = ModList.get().getModContainerById(mod).get().getMod().getClass().getResourceAsStream("/assets/" + mod.toLowerCase(Locale.US) + "/html/" + loc.toLowerCase());
-        is = ModScheme.class.getClassLoader().getResourceAsStream("/assets/" + mod.toLowerCase(Locale.US) + "/html/" + loc.toLowerCase(Locale.US));
+        try {
+            is = resourceProvider.open(mod, loc);
+        } catch (IOException error) {
+            LOGGER.warn("Failed to open resource: {}", url, error);
+            is = null;
+        }
         if (is == null) {
             // Answering with a real 404 keeps the request "handled", so the page can react to the
             // missing resource instead of seeing a failed navigation.
@@ -82,7 +124,6 @@ public class ModScheme implements CefResourceHandler {
             return true;
         }
 
-        contentType = null;
         pos = loc.lastIndexOf('.');
         if (pos >= 0 && pos < loc.length() - 1) {
             contentType = MIMEUtil.mimeFromExtension(loc.substring(pos + 1));
@@ -92,12 +133,40 @@ public class ModScheme implements CefResourceHandler {
         return true;
     }
 
+    private static boolean isSafeModId(String mod) {
+        return !mod.isEmpty() && mod.charAt(0) != '.' && mod.indexOf('\\') < 0 && mod.indexOf('/') < 0;
+    }
+
+    private static boolean isSafeResourcePath(String loc) {
+        if (loc.isEmpty() || loc.charAt(0) == '.' || loc.indexOf('\\') >= 0) {
+            return false;
+        }
+        for (String segment : loc.split("/", -1)) {
+            if (segment.isEmpty() || segment.equals(".") || segment.equals("..")) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private String removeSlashes(String loc) {
         int i = 0;
         while (i < loc.length() && loc.charAt(i) == '/')
             i++;
 
         return loc.substring(i);
+    }
+
+    int status() {
+        return status;
+    }
+
+    String statusText() {
+        return statusText;
+    }
+
+    String contentType() {
+        return contentType;
     }
 
     @Override
@@ -121,7 +190,7 @@ public class ModScheme implements CefResourceHandler {
         try {
             int ret = is.read(output, 0, bytesToRead);
             if (ret <= 0) {
-                is.close();
+                closeStream();
                 // 0 bytes read indicates to CEF/JCEF that there is no more data to read
                 bytesRead.set(0);
                 return false;
@@ -132,22 +201,23 @@ public class ModScheme implements CefResourceHandler {
             return true;
         } catch (IOException e) {
             LOGGER.error("Failed to read response for URL: {}", url, e);
-            // attempt to close the stream if possible
-            try {
-                if (is != null) is.close();
-            } catch (Throwable ignored) {
-            }
-
+            closeStream();
             return false;
         }
     }
 
     @Override
     public void cancel() {
-        // attempt to free resources, just incase
-        try {
-            if (is != null) is.close();
-        } catch (Throwable ignored) {
+        closeStream();
+    }
+
+    private void closeStream() {
+        if (is != null) {
+            try {
+                is.close();
+            } catch (IOException ignored) {
+            }
+            is = null;
         }
     }
 }

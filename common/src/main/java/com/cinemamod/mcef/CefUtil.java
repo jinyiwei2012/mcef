@@ -100,17 +100,16 @@ final class CefUtil {
         String[] cefSwitches = cefSwitchesList.toArray(new String[0]);
 
         if (!CefApp.startup(cefSwitches)) {
-            return false;
+            throw new IllegalStateException("CefApp.startup returned false");
         }
 
         MCEFSettings settings = MCEF.getSettings();
 
         CefSettings cefSettings = new CefSettings();
         cefSettings.windowless_rendering_enabled = true;
-        // jcef wants an absolute path, so make sure it's absolute
-        String cachePath = MCEFCefConfig.cachePath(settings.isUsingCache(), MCEFPaths.cacheDirectory());
-        if (cachePath != null) {
-            cefSettings.cache_path = cachePath;
+        if (settings.isUsingCache()) {
+            // jcef wants an absolute path, so make sure it's absolute
+            cefSettings.cache_path = MCEFCefConfig.cachePath(true, MCEFPaths.cacheDirectory());
         }
         cefSettings.background_color = cefSettings.new ColorType(0, 255, 255, 255);
         MCEFCefConfig.UserAgent userAgent = MCEFCefConfig.userAgent(settings.getUserAgent());

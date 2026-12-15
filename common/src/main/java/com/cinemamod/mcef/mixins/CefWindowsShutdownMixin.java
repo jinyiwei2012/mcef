@@ -27,6 +27,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
+/** Shuts down CEF when the game closes on every platform (historically Windows-only). */
 @Mixin(Minecraft.class)
 public class CefWindowsShutdownMixin {
     @Inject(at = @At("HEAD"), method = "close")

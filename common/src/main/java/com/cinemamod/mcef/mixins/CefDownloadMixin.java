@@ -25,7 +25,6 @@ import com.cinemamod.mcef.MCEFDownloader;
 import com.cinemamod.mcef.MCEFPaths;
 import com.cinemamod.mcef.MCEFPlatform;
 import com.cinemamod.mcef.MCEFSettings;
-import com.cinemamod.mcef.internal.MCEFDownloadListener;
 import net.minecraft.client.resources.ClientPackSource;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
@@ -70,7 +69,6 @@ public class CefDownloadMixin {
         try {
             platform = setupLibraryPath();
         } catch (IOException | RuntimeException | LinkageError error) {
-            MCEFDownloadListener.INSTANCE.setFailed(true);
             MCEF.markInitializationFailed(error);
             MCEF.getLogger().error("Unable to configure MCEF library path", error);
             return;
@@ -86,11 +84,9 @@ public class CefDownloadMixin {
                 MCEFDownloader downloader = new MCEFDownloader(
                         settings, javaCefCommit, platform);
                 downloader.ensureJavaCefBuild(settings.isSkipDownload());
-                MCEFDownloadListener.INSTANCE.setDone(true);
                 MCEF.markLibrariesReady();
             } catch (IOException | RuntimeException | LinkageError error) {
                 MCEF.getLogger().error("Failed to verify or install java-cef", error);
-                MCEFDownloadListener.INSTANCE.setFailed(true);
                 MCEF.markInitializationFailed(error);
             }
         }, "mcef-java-cef-installer");

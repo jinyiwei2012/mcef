@@ -41,7 +41,6 @@ final class CefUtil {
     private CefUtil() {
     }
 
-    private static boolean init;
     private static CefApp cefAppInstance;
     private static CefClient cefClientInstance;
 
@@ -118,7 +117,6 @@ final class CefUtil {
         }
 
         MCEFSettings settings = MCEF.getSettings();
-        validateSettings(settings);
 
         CefSettings cefSettings = new CefSettings();
         cefSettings.windowless_rendering_enabled = true;
@@ -136,15 +134,7 @@ final class CefUtil {
         cefAppInstance = CefApp.getInstance(cefSwitches, cefSettings);
         cefClientInstance = cefAppInstance.createClient();
 
-        return init = true;
-    }
-
-    private static void validateSettings(MCEFSettings settings) {
-        String mirror = settings.getDownloadMirror();
-        if (mirror == null || mirror.isBlank()) {
-            MCEF.getLogger().warn("Download mirror is null or blank, using default");
-        }
-        // Additional validation could go here
+        return true;
     }
 
     /**
@@ -171,7 +161,6 @@ final class CefUtil {
     static void shutdown() {
         CefClient client = cefClientInstance;
         CefApp app = cefAppInstance;
-        init = false;
         cefClientInstance = null;
         cefAppInstance = null;
 
@@ -189,10 +178,6 @@ final class CefUtil {
                 MCEF.getLogger().error("Could not dispose CEF app", error);
             }
         }
-    }
-
-    static boolean isInit() {
-        return init;
     }
 
     static CefApp getCefApp() {

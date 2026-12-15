@@ -44,10 +44,6 @@ import java.util.stream.Stream;
 
 /** Downloads, verifies, and installs java-cef builds. */
 public class MCEFDownloader {
-    private static final String JAVA_CEF_DOWNLOAD_URL =
-            "${host}/java-cef-builds/${java-cef-commit}/${platform}.tar.gz";
-    private static final String JAVA_CEF_CHECKSUM_DOWNLOAD_URL =
-            "${host}/java-cef-builds/${java-cef-commit}/${platform}.tar.gz.sha256";
     private static final String BOOTSTRAP_RESOURCE = "/mcef/bootstrap-hashes.properties";
     private static final ConcurrentHashMap<Path, Object> INSTALL_LOCKS = new ConcurrentHashMap<>();
 
@@ -109,20 +105,6 @@ public class MCEFDownloader {
 
     public String getHost() {
         return host;
-    }
-
-    public String getJavaCefDownloadUrl() {
-        return formatURL(JAVA_CEF_DOWNLOAD_URL);
-    }
-
-    public String getJavaCefChecksumDownloadUrl() {
-        return formatURL(JAVA_CEF_CHECKSUM_DOWNLOAD_URL);
-    }
-
-    private String formatURL(String url) {
-        return url.replace("${host}", host)
-                .replace("${java-cef-commit}", javaCefCommitHash)
-                .replace("${platform}", platform.getNormalizedName());
     }
 
     /**
@@ -297,10 +279,6 @@ public class MCEFDownloader {
             channel.close();
             throw exception;
         }
-    }
-
-    private void installVerifiedBuild(Path librariesDirectory, String expectedArchiveHash) throws IOException {
-        installVerifiedBuild(librariesDirectory, expectedArchiveHash, getJavaCefDownloadUrl(), 1);
     }
 
     private void installVerifiedBuild(Path librariesDirectory, String expectedArchiveHash,

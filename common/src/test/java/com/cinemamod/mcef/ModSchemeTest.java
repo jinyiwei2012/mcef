@@ -108,9 +108,47 @@ class ModSchemeTest {
         ModScheme scheme = new ModScheme("mod://example/file.txt", (mod, path) -> stream);
         FakeCallback callback = new FakeCallback();
         assertTrue(scheme.processRequest(null, callback));
-        IntRef bytesRead = new IntRef();
+        IntRef bytesRead = new IntRef(-1);
         assertFalse(scheme.readResponse(new byte[4], 4, bytesRead, callback));
+        assertEquals(0, bytesRead.get());
         assertTrue(stream.closed);
+    }
+
+    @Test
+    void defaultLookupFindsClasspathResourcesByExactPathAndNestedPath() throws IOException {
+        assertEquals("case-ok", readAll(new ModScheme("mod://example/MixedCase.txt")));
+        ModScheme nested = new ModScheme("mod://example/sub/nested.js");
+        assertEquals("nested-ok", readAll(nested));
+        assertEquals("text/javascript", nested.contentType());
+    }
+
+    @Test
+    void defaultLookupFallsBackToLowercaseAuthorAndPath() throws IOException {
+        ModScheme scheme = new ModScheme("mod://Example/LOWER.HTML");
+        assertEquals("lower-ok", readAll(scheme));
+        assertEquals(200, scheme.status());
+    }
+
+    @Test
+    void defaultLookupAnswersWith404ForUnknownClasspathResource() {
+        ModScheme scheme = new ModScheme("mod://example/does-not-exist.txt");
+        FakeCallback callback = new FakeCallback();
+        assertTrue(scheme.processRequest(null, callback));
+        assertEquals(404, scheme.status());
+    }
+
+    private static String readAll(ModScheme scheme) throws IOException {
+        FakeCallback callback = new FakeCallback();
+        assertTrue(scheme.processRequest(null, callback));
+        assertEquals(200, scheme.status());
+        StringBuilder text = new StringBuilder();
+        byte[] buffer = new byte[8];
+        IntRef bytesRead = new IntRef();
+        while (scheme.readResponse(buffer, buffer.length, bytesRead, callback)) {
+            text.append(new String(buffer, 0, bytesRead.get(), StandardCharsets.UTF_8));
+        }
+        assertEquals(0, bytesRead.get());
+        return text.toString();
     }
 
     private static final class TrackingInputStream extends InputStream {

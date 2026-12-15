@@ -76,7 +76,8 @@ public class ModScheme implements CefResourceHandler {
     }
 
     private static String resourcePath(String mod, String location) {
-        return "/assets/" + mod + "/html/" + location;
+        // ClassLoader resource names are relative to the classpath root (no leading slash).
+        return "assets/" + mod + "/html/" + location;
     }
 
     @Override
@@ -176,7 +177,8 @@ public class ModScheme implements CefResourceHandler {
 
         cefResponse.setStatus(status);
         cefResponse.setStatusText(statusText);
-        contentLength.set(0);
+        // Streaming response: CEF reads until readResponse() returns false when length is -1.
+        contentLength.set(-1);
     }
 
     @Override
@@ -201,6 +203,7 @@ public class ModScheme implements CefResourceHandler {
             return true;
         } catch (IOException e) {
             LOGGER.error("Failed to read response for URL: {}", url, e);
+            bytesRead.set(0);
             closeStream();
             return false;
         }

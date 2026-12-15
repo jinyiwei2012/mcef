@@ -239,3 +239,12 @@
   - 验证：修复后 `:common:test` 实跑 **149 项**，0 失败/0 错误/0 跳过（FrameQueueTest 28、FrameBufferPoolTest 2、RendererTest 2、BrowserBackendTest 5）。日志：`C:\Users\Administrator\AppData\Local\Temp\opencode\mcef-phase4-fix-test.log`；`git diff --check` 通过。
   - 独立审查：attempt 1/3 FAIL（关闭后 `Frame.release()`/并发 offer 回填缓冲池；纹理上传辅助未抽出、backend 范围不足；`submit` 早退跳过 unpack 复位）→ 定向修复 `30e85f8`/`4fd7eaa`/`4c4214d` → attempt 2/3 **PASS**，无第三轮。
   - 已接受非阻塞限制：队列逻辑字节与池容量分别受限，大缓冲复用给小帧时实际容量可能大于帧字节（旧只读视图在 `release()` 后失效，注释可再明确）；`MCEFDesktopTextureOps.createTexture` 配置抛异常时缺显式释放；通用回调注册仍由 `MCEFClient` 承担而非 backend；Minecraft/真实 GL/JNI/CEF 与 Android 真机未验证；4c Android variant 按计划延期（未引入 Android 源集、未启用能力位）。
+- 2026-12-16 Phase 5（已收口，整份计划完成）：提交 `e21428a`（`MCEFAtomicFiles` + `MCEFManifestCodec` + manifest/stamp 改用 codec/原子写 + 日志）、`0f2b969`（`MCEFInstallLock`/`MCEFInstallTransaction` + `MCEFHttpStatusException`/`MCEFHttpRangeDownload`/`RequestOptions` + downloader 编排精简）、`16d5c2f`（settings 常量/夹取集中化 + `saveAsync` 合并 + 原子写复用）、`770a211`（严格限定代理隧道 5xx 适配 + loopback 代理与多段回退测试）。
+  - 验证：修复后 `:common:test` 实跑 **159 项**，0 失败/0 错误/0 跳过（ManifestCodecTest 3、HttpFetcherTest 4、HttpRangeDownloadTest 2、SettingsTest 2）。日志：`C:\Users\Administrator\AppData\Local\Temp\opencode\mcef-phase5-fix-test.log`；`git diff --check` 通过。
+  - 独立审查：attempt 1/3 FAIL（HTTPS 代理 CONNECT 502/503 普通 `IOException` 不再重试；缺多段失败回退测试）→ 定向修复 `770a211` → attempt 2/3 **PASS**，无新阻塞。
+  - 已接受非阻塞限制：`MCEFDownloader` 7 个重载构造器保留（公开构造器与包内测试构造器兼容旧测试，收敛延期）；`MCEFSettingsTest` 只验证最终值落盘，未计数写入合并（5 秒轮询有负载偶发风险）；代理测试固定 `127.0.0.1` 与 loopback 绑定地址在 IPv6 优先环境可能不匹配；range 回退测试用 200ms 等待迟到 worker 而非严格完成同步；真实外网/生产代理、Minecraft、GL/JNI/CEF 与 Android 未验证。
+
+### 计划完成状态（2026-12-16）
+
+- Phase 0–5 全部实现并通过各自独立审查门禁；累计新增/调整测试使 `:common:test` 从基线 87 项增至 **159 项，0 失败/0 错误/0 跳过**（`C:\Users\Administrator\AppData\Local\Temp\opencode\mcef-phase5-fix-test.log`）。
+- 明确延后/未做：Phase 4c Android variant（依赖真机双 VM 门禁）；`MCEFDownloader` 构造器收敛；handler 异常计数；`RealmsLongRunningMcoTaskScreen` 放行评估；`MCEFSettings` 写入合并计数测试；真实 Minecraft/GL/JNI/CEF 桌面运行验证；Android 真机/引擎构建。

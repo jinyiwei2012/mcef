@@ -269,3 +269,32 @@
 **验证方式**：2026-12-15 以真实 JDK 17.0.20.1 编译／打包通过（56,672 字节，SHA-256 `2d0710dda04c31d61591c857c5127a206f48272b25bdddf50e50e7688c9fdb25`），JAR 只含三份实际源码相关类（8 个类均 major 61）及绑定／源码／许可／构建元数据；实际执行 help 退出 0、默认与 `--samples 1` 在 Windows 退出 2（UNSUPPORTED_PLATFORM）、`--samples 0` 退出 64（INVALID_ARGUMENTS），四次均 `native_probe_attempted=false`，未设置假的 Android 属性。报告：`.fcl-android-mcef-work/FCLauncher/build/fcl-host-probe/run-e57a6e86eea34818905e4a757f7ec08a/report.json`。非作者独立审查 attempt 1/3 通过，无阻塞发现。设备端的发布快照只标为观察结果，并需与匹配 APK、ART 进程／装载证据关联；Android 设备／双 VM 结果仍未验证。
 
 **风险与回滚**：文件摘要相同不是加载映像相同；全零不能唯一归因于不共享，正 epoch 快照与 current 检查也不是原子授权。有限采样不能强停卡在 JNI 的调用；JAR Executor 仍有原 RAM／Cacio／renderer 开销，JVM 堆上限不是总 RAM。移除独立工具／产物即可退回，不影响已验 APK、原生产源码或桌面 MCEF。
+
+## 2026-12-16 MCEF 石山重构：分阶段小步方案与完成记录
+
+**待定问题**：桌面 MCEF 在完成 1.20.1 下载器/生命周期首轮重构后，如何在不破坏 WebDisplays 2.0.2 公共 ABI 与桌面 JCEF/OSR 热路径的前提下清理剩余强耦合代码，并为 Android 后端预留可替换接缝。
+
+**背景约束**：
+- 公开 ABI 由 `MCEFPublicApiContractTest` 锁定（`MCEFBrowser` 可继承非 final/abstract、公共构造器与输入/renderer 方法、`MCEF` 静态 API、`MCEFApp/MCEFClient.getHandle` 返回 JCEF 类型）；
+- 桌面热路径 `GameRenderer.render` 泵 CEF 消息循环、`onPaint` 在 GL 线程直接上传纹理；
+- 不引入新依赖、不改 vendored `org.cef` 公共层、不放宽合同测试；Android fail-fast 与 browser/frame 能力位在真机证据前保持原样；
+- 本机无 Minecraft/GL/JNI/CEF/Android 运行条件，只能以 Gradle `:common:test`（含 Loom 映射编译）与独立审查作为证据，且必须标明未验证边界。
+
+**调研参考**：无直接可照搬的成熟先例；采用本项目既有 deepwork 分阶段门禁（每阶段非作者独立审查 attempt 1/3，实质问题定向修复复审）与测试优先的小步重构方式。详细体检与计划见 `docs/REFACTOR_PLAN.md`（F1–F23 清单 + Phase 0–5）。
+
+**候选方案**
+1. **一次性大重构**：同时拆 `MCEFBrowser`、初始化、下载器、设置和 Android 变体。收益是步骤少；代价是单次风险面覆盖全部核心路径，缺真实运行时验证时几乎无法证明行为不变。
+2. **只修 P0 隐患，不做结构重构**：风险最低，但 `MCEFBrowser` 上帝类、静态全局网和下载器过程式堆积仍在，Android 后端与后续维护继续受阻。
+3. **分阶段小步重构 + 每阶段测试与独立门禁**（Phase 0 基线；Phase 1 可靠性/死代码/i18n；Phase 2 输入/弹窗/资源/注册表纯化；Phase 3 启动/生命周期协调器；Phase 4 帧与浏览器后端接缝；Phase 5 下载/HTTP/manifest/settings 整理；Android variant 4c 延期到真机证据）。
+
+**选择**：方案 3。
+
+**选择理由**：每阶段可独立测试、独立提交、独立回滚；先修可靠性隐患再抽纯逻辑，最后才碰高风险接缝，能在无真实游戏运行环境时最大限度保持行为等价，并把无法验证的 Android/真机部分明确延期。
+
+**未选原因**
+- 方案 1：一旦引入桌面回归，难以定位是哪个抽象层次导致，且没有真实 GL/CEF 证据兜底。
+- 方案 2：虽能消除 P0 明雷，但结构性石山仍在，后续 Android 移植仍需重做同类改动，且违背本轮"按文档完成重构"的目标。
+
+**验证方式**：Phase 0 基线 `:common:cleanTest :common:test` 实跑 87 项通过；各阶段依次 90→93→120→127→133→134→143→149→156→**159 项，0 失败/0 错误/0 跳过**（各阶段日志在 Temp opencode 目录，最终 `mcef-phase5-fix-test.log`）。每阶段独立审查均先暴露真实问题后修复通过：Phase 1 attempt 1 FAIL→2 PASS；Phase 2 FAIL→2 PASS；Phase 3 FAIL→FAIL→3 PASS；Phase 4 FAIL→2 PASS；Phase 5 FAIL→2 PASS。修复的真实缺陷包括 `MCEFBrowser.close(boolean)` 绕过清理、settings 并发保存冲突、`ModScheme` classloader 前导斜杠与 `contentLength=-1`、handler 注册表重入失败、关闭后 popup 缓存可重分配、QuickPlay 错误屏被覆盖或阻断 `ReceivingLevelScreen`、关闭后缓冲池回填、纹理上传辅助缺失、HTTPS 代理 CONNECT 5xx 不再重试等。未验证边界：Minecraft/真实 GL/JNI/CEF/外网/代理生产环境/Android 真机。
+
+**风险与回滚**：所有阶段按原子提交落在 `custom/1.20.1-offline`（可分阶段 revert）；公共 API 合同测试与既有下载/生命周期测试保持通过，未放宽断言。延期项：Phase 4c Android variant（依赖真机双 VM 证据）、`MCEFDownloader` 7 个构造器收敛、handler 异常计数、`RealmsLongRunningMcoTaskScreen` 放行评估、settings 写入合并次数测试、真实游戏运行验证。若任何改动被证明回归，可按阶段回退到对应 commit 而不影响其他阶段。

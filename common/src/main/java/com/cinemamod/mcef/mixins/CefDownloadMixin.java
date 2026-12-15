@@ -84,7 +84,7 @@ public class CefDownloadMixin {
                 MCEF.getLogger().info("java-cef commit: {}", javaCefCommit);
                 MCEFSettings settings = MCEF.getSettings();
                 MCEFDownloader downloader = new MCEFDownloader(
-                        settings.getDownloadMirror(), javaCefCommit, MCEFPlatform.getPlatform());
+                        settings, javaCefCommit, platform);
                 downloader.ensureJavaCefBuild(settings.isSkipDownload());
                 MCEFDownloadListener.INSTANCE.setDone(true);
                 MCEF.markLibrariesReady();

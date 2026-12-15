@@ -128,7 +128,9 @@ public final class MCEF {
                 }
                 app = new MCEFApp(CefUtil.getCefApp());
                 client = new MCEFClient(CefUtil.getCefClient());
-                browserPool = new BrowserPoolManager();
+                MCEFSettings currentSettings = getSettings();
+                browserPool = new BrowserPoolManager(currentSettings.getBrowserPoolMax(),
+                        currentSettings.getBrowserPoolTimeoutMs());
                 app.getHandle().registerSchemeHandlerFactory(
                         "mod", "", (browser, frame, url, request) -> new ModScheme(request.getURL()));
                 if (platform.isMacOS()) {

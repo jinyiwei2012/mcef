@@ -44,13 +44,24 @@ public class MCEFSettings {
     private static final int SETTINGS_VERSION = 1;
     private static final int MAX_USER_AGENT_LENGTH = 512;
     private static final String NULL_LITERAL = "null";
-    private static final String DEFAULT_MIRROR = "https://mcef-download.cinemamod.com";
+    private static final String NONE_LITERAL = "none";
+    private static final String DEFAULT_MIRROR = "https://mcef.luotianyi.xin";
+    private static final String DEFAULT_FALLBACK_MIRROR = "https://mcef-r2.luotianyi.xin";
+    private static final String DEFAULT_OFFICIAL_MIRROR = "https://mcef-download.cinemamod.com";
 
     private final Path path;
     private final Object lock = new Object();
     private int settingsVersion = SETTINGS_VERSION;
     private boolean skipDownload;
     private String downloadMirror;
+    private String fallbackMirror;
+    private boolean allowOfficialFallback;
+    private long probeBytes;
+    private int probeTimeoutMs;
+    private int downloadThreads;
+    private boolean fastVerify;
+    private int browserPoolMax;
+    private long browserPoolTimeoutMs;
     private String userAgent;
     private boolean useCache;
 
@@ -62,6 +73,14 @@ public class MCEFSettings {
         this.path = path;
         skipDownload = false;
         downloadMirror = DEFAULT_MIRROR;
+        fallbackMirror = DEFAULT_FALLBACK_MIRROR;
+        allowOfficialFallback = false;
+        probeBytes = 1_048_576L;
+        probeTimeoutMs = 10_000;
+        downloadThreads = 4;
+        fastVerify = true;
+        browserPoolMax = 16;
+        browserPoolTimeoutMs = 300_000L;
         userAgent = null;
         useCache = true;
     }
@@ -102,6 +121,83 @@ public class MCEFSettings {
         saveAsync();
     }
 
+    public String getFallbackMirror() {
+        synchronized (lock) { return fallbackMirror; }
+    }
+
+    public String getOfficialMirror() {
+        return DEFAULT_OFFICIAL_MIRROR;
+    }
+
+    public void setFallbackMirror(String value) {
+        String validated = validateMirror(value);
+        synchronized (lock) { fallbackMirror = validated; }
+        saveAsync();
+    }
+
+    public boolean isAllowOfficialFallback() {
+        synchronized (lock) { return allowOfficialFallback; }
+    }
+
+    public void setAllowOfficialFallback(boolean value) {
+        synchronized (lock) { allowOfficialFallback = value; }
+        saveAsync();
+    }
+
+    public long getProbeBytes() {
+        synchronized (lock) { return probeBytes; }
+    }
+
+    public void setProbeBytes(long value) {
+        synchronized (lock) { probeBytes = Math.max(65_536L, Math.min(16_777_216L, value)); }
+        saveAsync();
+    }
+
+    public int getProbeTimeoutMs() {
+        synchronized (lock) { return probeTimeoutMs; }
+    }
+
+    public void setProbeTimeoutMs(int value) {
+        synchronized (lock) { probeTimeoutMs = Math.max(1_000, Math.min(60_000, value)); }
+        saveAsync();
+    }
+
+    public int getDownloadThreads() {
+        synchronized (lock) { return downloadThreads; }
+    }
+
+    public void setDownloadThreads(int value) {
+        synchronized (lock) { downloadThreads = Math.max(1, Math.min(16, value)); }
+        saveAsync();
+    }
+
+    public boolean isFastVerify() {
+        synchronized (lock) { return fastVerify; }
+    }
+
+    public void setFastVerify(boolean value) {
+        synchronized (lock) { fastVerify = value; }
+        saveAsync();
+    }
+
+    public int getBrowserPoolMax() {
+        synchronized (lock) { return browserPoolMax; }
+    }
+
+    public void setBrowserPoolMax(int value) {
+        synchronized (lock) { browserPoolMax = Math.max(1, Math.min(256, value)); }
+        saveAsync();
+    }
+
+    public long getBrowserPoolTimeoutMs() {
+        synchronized (lock) { return browserPoolTimeoutMs; }
+    }
+
+    public void setBrowserPoolTimeoutMs(long value) {
+        synchronized (lock) { browserPoolTimeoutMs = Math.max(30_000L, Math.min(3_600_000L, value)); }
+        saveAsync();
+    }
+
     public String getUserAgent() {
         synchronized (lock) { return userAgent; }
     }
@@ -122,19 +218,20 @@ public class MCEFSettings {
     }
 
     private static String validateMirror(String value) {
-        if (value == null || value.isBlank() || NULL_LITERAL.equalsIgnoreCase(value)) {
-            return DEFAULT_MIRROR;
+        if (value == null || value.isBlank() || NULL_LITERAL.equalsIgnoreCase(value)
+                || NONE_LITERAL.equalsIgnoreCase(value)) {
+            return null;
         }
         try {
             URI uri = new URI(value);
             String scheme = uri.getScheme();
             if (!("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) || uri.getHost() == null) {
-                MCEF.getLogger().warn("Invalid mirror URL scheme or host, using default: {}", value);
-                return DEFAULT_MIRROR;
+                MCEF.getLogger().warn("Invalid mirror URL scheme or host, disabling source: {}", value);
+                return null;
             }
         } catch (URISyntaxException error) {
-            MCEF.getLogger().warn("Invalid mirror URL syntax, using default: {}", value, error);
-            return DEFAULT_MIRROR;
+            MCEF.getLogger().warn("Invalid mirror URL syntax, disabling source: {}", value, error);
+            return null;
         }
         return value;
     }
@@ -166,7 +263,15 @@ public class MCEFSettings {
         synchronized (lock) {
             properties.setProperty("settings-version", Integer.toString(SETTINGS_VERSION));
             properties.setProperty("skip-download", Boolean.toString(skipDownload));
-            properties.setProperty("download-mirror", downloadMirror);
+            properties.setProperty("download-mirror", downloadMirror == null ? NONE_LITERAL : downloadMirror);
+            properties.setProperty("fallback-mirror", fallbackMirror == null ? NONE_LITERAL : fallbackMirror);
+            properties.setProperty("allow-official-fallback", Boolean.toString(allowOfficialFallback));
+            properties.setProperty("probe-bytes", Long.toString(probeBytes));
+            properties.setProperty("probe-timeout-ms", Integer.toString(probeTimeoutMs));
+            properties.setProperty("download-threads", Integer.toString(downloadThreads));
+            properties.setProperty("fast-verify", Boolean.toString(fastVerify));
+            properties.setProperty("browser-pool-max", Integer.toString(browserPoolMax));
+            properties.setProperty("browser-pool-timeout-ms", Long.toString(browserPoolTimeoutMs));
             if (userAgent != null) properties.setProperty("user-agent", userAgent);
             properties.setProperty("use-cache", Boolean.toString(useCache));
         }
@@ -212,7 +317,20 @@ public class MCEFSettings {
         synchronized (lock) {
             settingsVersion = SETTINGS_VERSION;
             skipDownload = Boolean.parseBoolean(properties.getProperty("skip-download", "false"));
-            downloadMirror = defaultMirror(properties.getProperty("download-mirror"));
+            downloadMirror = mirrorOrDefault(properties.getProperty("download-mirror"), DEFAULT_MIRROR);
+            fallbackMirror = mirrorOrDefault(properties.getProperty("fallback-mirror"), DEFAULT_FALLBACK_MIRROR);
+            allowOfficialFallback = Boolean.parseBoolean(properties.getProperty("allow-official-fallback", "false"));
+            probeBytes = Math.max(65_536L, Math.min(16_777_216L,
+                    parseLong(properties.getProperty("probe-bytes"), 1_048_576L)));
+            probeTimeoutMs = Math.max(1_000, Math.min(60_000,
+                    parseInt(properties.getProperty("probe-timeout-ms"), 10_000)));
+            downloadThreads = Math.max(1, Math.min(16,
+                    parseInt(properties.getProperty("download-threads"), 4)));
+            fastVerify = Boolean.parseBoolean(properties.getProperty("fast-verify", "true"));
+            browserPoolMax = Math.max(1, Math.min(256,
+                    parseInt(properties.getProperty("browser-pool-max"), 16)));
+            browserPoolTimeoutMs = Math.max(30_000L, Math.min(3_600_000L,
+                    parseLong(properties.getProperty("browser-pool-timeout-ms"), 300_000L)));
             userAgent = nullable(properties.getProperty("user-agent"));
             useCache = Boolean.parseBoolean(properties.getProperty("use-cache", "true"));
         }
@@ -231,9 +349,24 @@ public class MCEFSettings {
         }
     }
 
-    private static String defaultMirror(String value) {
-        return value == null || value.isBlank() || NULL_LITERAL.equalsIgnoreCase(value)
-                ? DEFAULT_MIRROR : value;
+    private static String mirrorOrDefault(String value, String defaultValue) {
+        return value == null ? defaultValue : validateMirror(value);
+    }
+
+    private static long parseLong(String value, long defaultValue) {
+        try {
+            return Long.parseLong(value);
+        } catch (NumberFormatException error) {
+            return defaultValue;
+        }
+    }
+
+    private static int parseInt(String value, int defaultValue) {
+        try {
+            return Integer.parseInt(value);
+        } catch (NumberFormatException error) {
+            return defaultValue;
+        }
     }
 
     private static String nullable(String value) {

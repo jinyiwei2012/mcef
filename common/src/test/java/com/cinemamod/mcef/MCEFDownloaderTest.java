@@ -72,6 +72,21 @@ class MCEFDownloaderTest {
     }
 
     @Test
+    void androidPlatformIsRejectedBeforeFilesystemOrNetwork() {
+        Path librariesDirectory = tempDirectory.resolve("android-libraries");
+        System.setProperty("mcef.libraries.path", librariesDirectory.toString());
+        MCEFDownloader downloader = new MCEFDownloader(
+                "http://127.0.0.1:1", COMMIT, MCEFPlatform.ANDROID_ARM64);
+
+        UnsupportedOperationException error = assertThrows(
+                UnsupportedOperationException.class, () -> downloader.ensureJavaCefBuild(false));
+
+        assertTrue(error.getMessage().contains("android_arm64"));
+        assertTrue(error.getMessage().contains("does not ship an Android-native browser backend"));
+        assertFalse(Files.exists(librariesDirectory));
+    }
+
+    @Test
     void parsesSupportedChecksumFormats() throws IOException {
         assertEquals(HASH, MCEFSha256.parseChecksum(HASH.toLowerCase()));
         assertEquals(HASH, MCEFSha256.parseChecksum(HASH + "  windows_amd64.tar.gz\n"));
@@ -188,8 +203,11 @@ class MCEFDownloaderTest {
         server.createContext(prefix + ".sha256", exchange -> respond(exchange,
                 (sha256(archive) + "  archive.tar.gz\n").getBytes(StandardCharsets.UTF_8), false));
         server.createContext(prefix, exchange -> {
-            archiveRequests[0]++;
-            respond(exchange, archive, archiveRequests[0] == 1);
+            boolean probe = exchange.getRequestHeaders().getFirst("Range") != null;
+            if (!probe) {
+                archiveRequests[0]++;
+            }
+            respond(exchange, archive, !probe && archiveRequests[0] == 1);
         });
         server.start();
         System.setProperty("mcef.libraries.path", tempDirectory.toString());

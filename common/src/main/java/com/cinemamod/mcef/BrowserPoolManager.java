@@ -34,12 +34,12 @@ import java.util.concurrent.TimeUnit;
 
 /** Maintains reusable browser instances for callers that opt into sharing. */
 public class BrowserPoolManager {
-    private static final int MAX_POOL_SIZE = 50;
-    private static final long BROWSER_TIMEOUT_MS = 300_000;
     private static final long CLEANUP_INTERVAL_MS = 60_000;
 
     private final Map<String, PooledBrowser> browserCache = new ConcurrentHashMap<>();
     private final LinkedHashMap<String, Long> lastAccessTime = new LinkedHashMap<>(16, 0.75f, true);
+    private final int maxPoolSize;
+    private final long browserTimeoutMs;
     private final ScheduledExecutorService cleanupExecutor = Executors.newSingleThreadScheduledExecutor(runnable -> {
         Thread thread = new Thread(runnable, "mcef-browser-pool-cleanup");
         thread.setDaemon(true);
@@ -47,6 +47,12 @@ public class BrowserPoolManager {
     });
 
     public BrowserPoolManager() {
+        this(16, 300_000L);
+    }
+
+    public BrowserPoolManager(int maxPoolSize, long browserTimeoutMs) {
+        this.maxPoolSize = Math.max(1, maxPoolSize);
+        this.browserTimeoutMs = Math.max(30_000L, browserTimeoutMs);
         cleanupExecutor.scheduleAtFixedRate(this::cleanup, CLEANUP_INTERVAL_MS,
                 CLEANUP_INTERVAL_MS, TimeUnit.MILLISECONDS);
     }
@@ -73,7 +79,7 @@ public class BrowserPoolManager {
         browserCache.put(cacheKey, pooledBrowser);
         lastAccessTime.put(cacheKey, System.currentTimeMillis());
         MCEF.LOGGER.info("Created new browser for URL: {} (pool size: {})", url, browserCache.size());
-        if (browserCache.size() > MAX_POOL_SIZE) {
+        if (browserCache.size() > maxPoolSize) {
             cleanup();
         }
         return browser;
@@ -113,7 +119,7 @@ public class BrowserPoolManager {
                     sharedBrowsers++;
                 }
                 if (pooledBrowser.owners.isEmpty()
-                        && now - entry.getValue() > BROWSER_TIMEOUT_MS) {
+                        && now - entry.getValue() > browserTimeoutMs) {
                     expiredKeys.add(entry.getKey());
                 }
             }

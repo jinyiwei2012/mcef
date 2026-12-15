@@ -29,18 +29,29 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** HTTP transport and retry helpers for java-cef downloads. */
 final class MCEFHttpFetcher {
@@ -126,6 +137,189 @@ final class MCEFHttpFetcher {
         }
     }
 
+    /**
+     * Quickly checks that a source can deliver the first bytes of an archive. A source that
+     * stalls on a large file often still answers HEAD requests, so a small range probe is a
+     * better health signal than a HEAD.
+     */
+    static boolean probe(String urlString, long probeBytes, int timeoutMs) {
+        HttpURLConnection connection = null;
+        try {
+            connection = openConnection(urlString, false, timeoutMs, timeoutMs,
+                    "GET", Map.of("Range", "bytes=0-" + Math.max(0L, probeBytes - 1L)));
+            int status = connection.getResponseCode();
+            if (status != HttpURLConnection.HTTP_OK && status != 206) {
+                return false;
+            }
+            long target = probeBytes;
+            long contentLength = connection.getContentLengthLong();
+            if (contentLength >= 0) {
+                target = Math.min(probeBytes, contentLength);
+            }
+            if (target <= 0) {
+                return false;
+            }
+            long deadline = System.currentTimeMillis() + timeoutMs;
+            long read = 0L;
+            try (InputStream input = new BufferedInputStream(connection.getInputStream())) {
+                byte[] buffer = new byte[BUFFER_SIZE];
+                while (read < target) {
+                    if (System.currentTimeMillis() > deadline) {
+                        return false;
+                    }
+                    int count = input.read(buffer, 0, (int) Math.min(buffer.length, target - read));
+                    if (count < 0) {
+                        break;
+                    }
+                    read += count;
+                }
+            }
+            return read >= target;
+        } catch (IOException error) {
+            MCEF.getLogger().debug("java-cef source probe failed for {}: {}", urlString, error.toString());
+            return false;
+        } finally {
+            if (connection != null) {
+                connection.disconnect();
+            }
+        }
+    }
+
+    /**
+     * Downloads an archive with several range connections. Falls back to the single-connection
+     * path when the server does not support ranges, the size is unknown, or any part fails.
+     */
+    static String downloadFileMulti(String urlString, Path outputFile, long maximumBytes, int threads)
+            throws IOException {
+        if (threads <= 1) {
+            return downloadFile(urlString, outputFile, maximumBytes);
+        }
+        long length = contentLength(urlString);
+        if (length <= 0 || length > maximumBytes || !supportsRanges(urlString)) {
+            return downloadFile(urlString, outputFile, maximumBytes);
+        }
+        MCEF.getLogger().info("Multi-part download {} ({} bytes, {} parts)", urlString, length, threads);
+        try (RandomAccessFile randomAccessFile = new RandomAccessFile(outputFile.toFile(), "rw")) {
+            randomAccessFile.setLength(length);
+        }
+        AtomicLong downloaded = new AtomicLong();
+        ExecutorService executor = Executors.newFixedThreadPool(threads, runnable -> {
+            Thread thread = new Thread(runnable, "mcef-download-part");
+            thread.setDaemon(true);
+            return thread;
+        });
+        List<Future<?>> futures = new ArrayList<>();
+        long partSize = (length + threads - 1) / threads;
+        try (FileChannel channel = FileChannel.open(outputFile, StandardOpenOption.WRITE)) {
+            for (int index = 0; index < threads; index++) {
+                long start = index * partSize;
+                long end = Math.min(length - 1, start + partSize - 1);
+                if (start > end) {
+                    break;
+                }
+                long partStart = start;
+                long partEnd = end;
+                futures.add(executor.submit(() -> {
+                    downloadRange(urlString, channel, partStart, partEnd, downloaded, length);
+                    return null;
+                }));
+            }
+            for (Future<?> future : futures) {
+                future.get();
+            }
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            for (Future<?> future : futures) {
+                future.cancel(true);
+            }
+            executor.shutdownNow();
+            deleteQuietly(outputFile);
+            throw new IOException("Interrupted while downloading " + urlString, error);
+        } catch (Exception error) {
+            for (Future<?> future : futures) {
+                future.cancel(true);
+            }
+            executor.shutdownNow();
+            deleteQuietly(outputFile);
+            MCEF.getLogger().warn("Multi-part download failed, falling back to single connection", error);
+            return downloadFile(urlString, outputFile, maximumBytes);
+        } finally {
+            executor.shutdown();
+        }
+        return MCEFSha256.sha256(outputFile);
+    }
+
+    private static void downloadRange(String urlString, FileChannel channel, long start, long end,
+                                      AtomicLong downloaded, long total) throws IOException {
+        HttpURLConnection connection = openConnection(urlString, false, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS,
+                "GET", Map.of("Range", "bytes=" + start + "-" + end));
+        try {
+            int status = connection.getResponseCode();
+            if (status != 206) {
+                throw new IOException("Range request rejected with HTTP " + status + " for " + urlString);
+            }
+            long position = start;
+            try (InputStream input = new BufferedInputStream(connection.getInputStream())) {
+                byte[] buffer = new byte[BUFFER_SIZE];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    channel.write(ByteBuffer.wrap(buffer, 0, count), position);
+                    position += count;
+                    long done = downloaded.addAndGet(count);
+                    MCEFDownloadListener.INSTANCE.setProgress((float) done / total);
+                }
+            }
+            if (position != end + 1) {
+                throw new IOException("Short range response for " + urlString + ": expected "
+                        + (end - start + 1) + " bytes, got " + (position - start));
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    private static long contentLength(String urlString) {
+        HttpURLConnection connection = null;
+        try {
+            connection = openConnection(urlString, false, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS, "HEAD", Map.of());
+            if (connection.getResponseCode() != HttpURLConnection.HTTP_OK) {
+                return -1L;
+            }
+            return connection.getContentLengthLong();
+        } catch (IOException error) {
+            return -1L;
+        } finally {
+            if (connection != null) {
+                connection.disconnect();
+            }
+        }
+    }
+
+    private static boolean supportsRanges(String urlString) {
+        HttpURLConnection connection = null;
+        try {
+            connection = openConnection(urlString, false, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS, "HEAD", Map.of());
+            if (connection.getResponseCode() != HttpURLConnection.HTTP_OK) {
+                return false;
+            }
+            String acceptRanges = connection.getHeaderField("Accept-Ranges");
+            return acceptRanges != null && acceptRanges.toLowerCase(Locale.ROOT).contains("bytes");
+        } catch (IOException error) {
+            return false;
+        } finally {
+            if (connection != null) {
+                connection.disconnect();
+            }
+        }
+    }
+
+    private static void deleteQuietly(Path path) {
+        try {
+            Files.deleteIfExists(path);
+        } catch (IOException ignored) {
+        }
+    }
+
     static String downloadChecksum(String urlString, boolean allowInsecureChecksumForTests) throws IOException {
         requireTrustedChecksumUrl(urlString, allowInsecureChecksumForTests);
         byte[] content = downloadBytes(urlString, MAX_CHECKSUM_BYTES, !allowInsecureChecksumForTests);
@@ -195,6 +389,17 @@ final class MCEFHttpFetcher {
     }
 
     private static HttpURLConnection openConnection(String urlString, boolean requireHttps) throws IOException {
+        return openConnection(urlString, requireHttps, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
+    }
+
+    private static HttpURLConnection openConnection(String urlString, boolean requireHttps,
+                                                    int connectTimeoutMs, int readTimeoutMs) throws IOException {
+        return openConnection(urlString, requireHttps, connectTimeoutMs, readTimeoutMs, "GET", Map.of());
+    }
+
+    private static HttpURLConnection openConnection(String urlString, boolean requireHttps,
+                                                    int connectTimeoutMs, int readTimeoutMs,
+                                                    String method, Map<String, String> headers) throws IOException {
         URL current = new URL(urlString);
         Set<String> visited = new HashSet<>();
         for (int redirects = 0; redirects <= MAX_REDIRECTS; redirects++) {
@@ -205,9 +410,13 @@ final class MCEFHttpFetcher {
                 throw new IOException("Redirect loop while downloading " + urlString);
             }
             HttpURLConnection connection = (HttpURLConnection) current.openConnection();
-            connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
-            connection.setReadTimeout(READ_TIMEOUT_MS);
+            connection.setConnectTimeout(connectTimeoutMs);
+            connection.setReadTimeout(readTimeoutMs);
             connection.setInstanceFollowRedirects(false);
+            connection.setRequestMethod(method);
+            for (Map.Entry<String, String> header : headers.entrySet()) {
+                connection.setRequestProperty(header.getKey(), header.getValue());
+            }
             int status;
             try {
                 status = connection.getResponseCode();

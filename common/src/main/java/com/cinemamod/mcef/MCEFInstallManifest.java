@@ -129,6 +129,156 @@ final class MCEFInstallManifest {
         return exactInstalledFileSet(platformDirectory, paths);
     }
 
+    /**
+     * Fast path for repeat launches: if the manifest and the platform directory are unchanged
+     * since the last full verification, skip re-hashing every file. A changed manifest or a
+     * changed directory mtime falls back to the full validation.
+     */
+    static boolean validateFast(Path librariesDirectory, String expectedArchiveHash, MCEFPlatform platform,
+                                String javaCefCommitHash) throws IOException {
+        Path manifestPath = manifestPath(librariesDirectory, platform);
+        Path stampPath = stampPath(librariesDirectory, platform);
+        if (!Files.isRegularFile(manifestPath, LinkOption.NOFOLLOW_LINKS)
+                || !Files.isRegularFile(stampPath, LinkOption.NOFOLLOW_LINKS)) {
+            return validateAndStamp(librariesDirectory, expectedArchiveHash, platform, javaCefCommitHash);
+        }
+        Properties stamp = loadProperties(stampPath);
+        if (!MCEFSha256.sha256(manifestPath).equals(stamp.getProperty("manifest.sha256"))) {
+            return validateAndStamp(librariesDirectory, expectedArchiveHash, platform, javaCefCommitHash);
+        }
+        Path platformDirectory = librariesDirectory.resolve(platform.getNormalizedName());
+        if (!Files.isDirectory(platformDirectory, LinkOption.NOFOLLOW_LINKS)) {
+            return false;
+        }
+        long modified = Files.getLastModifiedTime(platformDirectory, LinkOption.NOFOLLOW_LINKS).toMillis();
+        if (!Long.toString(modified).equals(stamp.getProperty("platform.mtime"))) {
+            return validateAndStamp(librariesDirectory, expectedArchiveHash, platform, javaCefCommitHash);
+        }
+        Properties manifest = loadProperties(manifestPath);
+        if (!MANIFEST_VERSION.equals(manifest.getProperty("manifest.version"))
+                || !platform.getNormalizedName().equals(manifest.getProperty("platform"))
+                || !javaCefCommitHash.equals(manifest.getProperty("java-cef.commit"))) {
+            return false;
+        }
+        String archiveHash = manifest.getProperty("archive.sha256");
+        if (!MCEFSha256.isSha256(archiveHash)
+                || (expectedArchiveHash != null && !expectedArchiveHash.equals(archiveHash))) {
+            return false;
+        }
+        return matchesFileStamp(librariesDirectory, platform, manifest, stamp);
+    }
+
+    private static boolean matchesFileStamp(Path librariesDirectory, MCEFPlatform platform,
+                                            Properties manifest, Properties stamp) {
+        int fileCount;
+        try {
+            fileCount = Integer.parseInt(manifest.getProperty("file.count", "-1"));
+        } catch (NumberFormatException exception) {
+            return false;
+        }
+        if (fileCount <= 0 || !Integer.toString(fileCount).equals(stamp.getProperty("file.count"))) {
+            return false;
+        }
+        Path normalizedLibrariesDirectory = librariesDirectory.toAbsolutePath().normalize();
+        for (int index = 0; index < fileCount; index++) {
+            String pathText = manifest.getProperty("file." + index + ".path");
+            if (pathText == null || !pathText.equals(stamp.getProperty("file." + index + ".path"))) {
+                return false;
+            }
+            Path installedFile;
+            try {
+                installedFile = normalizedLibrariesDirectory.resolve(
+                        MCEFArchiveExtractor.portablePath(pathText)).normalize();
+                if (!installedFile.startsWith(normalizedLibrariesDirectory)
+                        || !installedFile.startsWith(normalizedLibrariesDirectory.resolve(platform.getNormalizedName()))) {
+                    return false;
+                }
+                if (!Files.isRegularFile(installedFile, LinkOption.NOFOLLOW_LINKS)
+                        || !Long.toString(Files.size(installedFile)).equals(stamp.getProperty("file." + index + ".length"))
+                        || !Long.toString(Files.getLastModifiedTime(installedFile, LinkOption.NOFOLLOW_LINKS).toMillis())
+                        .equals(stamp.getProperty("file." + index + ".mtime"))) {
+                    return false;
+                }
+            } catch (IOException | RuntimeException exception) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean validateAndStamp(Path librariesDirectory, String expectedArchiveHash,
+                                            MCEFPlatform platform, String javaCefCommitHash) throws IOException {
+        if (!validate(librariesDirectory, expectedArchiveHash, platform, javaCefCommitHash)) {
+            return false;
+        }
+        writeStamp(librariesDirectory, platform);
+        return true;
+    }
+
+    static void writeStamp(Path librariesDirectory, MCEFPlatform platform) throws IOException {
+        Path manifestPath = manifestPath(librariesDirectory, platform);
+        Path platformDirectory = librariesDirectory.resolve(platform.getNormalizedName());
+        if (!Files.isRegularFile(manifestPath, LinkOption.NOFOLLOW_LINKS)
+                || !Files.isDirectory(platformDirectory, LinkOption.NOFOLLOW_LINKS)) {
+            return;
+        }
+        Properties stamp = new Properties();
+        stamp.setProperty("manifest.sha256", MCEFSha256.sha256(manifestPath));
+        stamp.setProperty("platform.mtime", Long.toString(
+                Files.getLastModifiedTime(platformDirectory, LinkOption.NOFOLLOW_LINKS).toMillis()));
+        Properties manifest = loadProperties(manifestPath);
+        int fileCount;
+        try {
+            fileCount = Integer.parseInt(manifest.getProperty("file.count", "-1"));
+        } catch (NumberFormatException exception) {
+            return;
+        }
+        if (fileCount <= 0 || fileCount > MAX_MANIFEST_FILES) {
+            return;
+        }
+        stamp.setProperty("file.count", Integer.toString(fileCount));
+        Path normalizedLibrariesDirectory = librariesDirectory.toAbsolutePath().normalize();
+        for (int index = 0; index < fileCount; index++) {
+            String pathText = manifest.getProperty("file." + index + ".path");
+            if (pathText == null) {
+                return;
+            }
+            Path installedFile = normalizedLibrariesDirectory.resolve(
+                    MCEFArchiveExtractor.portablePath(pathText)).normalize();
+            if (!installedFile.startsWith(normalizedLibrariesDirectory)
+                    || !Files.isRegularFile(installedFile, LinkOption.NOFOLLOW_LINKS)) {
+                return;
+            }
+            stamp.setProperty("file." + index + ".path", pathText);
+            stamp.setProperty("file." + index + ".length", Long.toString(Files.size(installedFile)));
+            stamp.setProperty("file." + index + ".mtime", Long.toString(
+                    Files.getLastModifiedTime(installedFile, LinkOption.NOFOLLOW_LINKS).toMillis()));
+        }
+        stamp.setProperty("verified.at", Long.toString(System.currentTimeMillis()));
+        Path stampPath = stampPath(librariesDirectory, platform);
+        Path temporary = stampPath.resolveSibling(stampPath.getFileName() + ".temp-" + UUID.randomUUID());
+        try {
+            try (OutputStream output = Files.newOutputStream(temporary)) {
+                stamp.store(output, "MCEF java-cef fast verification stamp");
+            }
+            MCEFDownloader.moveReplacing(temporary, stampPath);
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
+    }
+
+    static Path stampPath(Path librariesDirectory, MCEFPlatform platform) {
+        return librariesDirectory.resolve(platform.getNormalizedName() + ".integrity.stamp");
+    }
+
+    private static Properties loadProperties(Path path) throws IOException {
+        Properties properties = new Properties();
+        try (InputStream input = Files.newInputStream(path)) {
+            properties.load(input);
+        }
+        return properties;
+    }
+
     static boolean hasExactManifestIndices(Properties manifest, int fileCount) {
         Set<Integer> indices = new HashSet<>();
         for (String key : manifest.stringPropertyNames()) {

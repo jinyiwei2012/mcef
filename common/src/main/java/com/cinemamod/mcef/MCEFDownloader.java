@@ -24,23 +24,15 @@ import com.cinemamod.mcef.internal.MCEFDownloadListener;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.channels.FileChannel;
-import java.nio.channels.FileLock;
-import java.nio.channels.OverlappingFileLockException;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.stream.Stream;
 
 /** Downloads, verifies, and installs java-cef builds. */
 public class MCEFDownloader {
@@ -51,29 +43,29 @@ public class MCEFDownloader {
     private final String javaCefCommitHash;
     private final MCEFPlatform platform;
     private final boolean allowInsecureChecksumForTests;
-    private final InstallFailureInjector failureInjector;
+    private final MCEFInstallTransaction.FailureInjector failureInjector;
     private final MCEFArchiveExtractor.DownloadLimits downloadLimits;
     private final MCEFSettings settings;
 
     public MCEFDownloader(String host, String javaCefCommitHash, MCEFPlatform platform) {
-        this(host, javaCefCommitHash, platform, false, InstallFailureInjector.NONE,
+        this(host, javaCefCommitHash, platform, false, MCEFInstallTransaction.FailureInjector.NONE,
                 MCEFArchiveExtractor.DownloadLimits.DEFAULT);
     }
 
     MCEFDownloader(
             String host, String javaCefCommitHash, MCEFPlatform platform, boolean allowInsecureChecksumForTests) {
-        this(host, javaCefCommitHash, platform, allowInsecureChecksumForTests, InstallFailureInjector.NONE,
-                MCEFArchiveExtractor.DownloadLimits.DEFAULT);
+        this(host, javaCefCommitHash, platform, allowInsecureChecksumForTests,
+                MCEFInstallTransaction.FailureInjector.NONE, MCEFArchiveExtractor.DownloadLimits.DEFAULT);
     }
 
     MCEFDownloader(String host, String javaCefCommitHash, MCEFPlatform platform,
-                   boolean allowInsecureChecksumForTests, InstallFailureInjector failureInjector) {
+                   boolean allowInsecureChecksumForTests, MCEFInstallTransaction.FailureInjector failureInjector) {
         this(host, javaCefCommitHash, platform, allowInsecureChecksumForTests, failureInjector,
                 MCEFArchiveExtractor.DownloadLimits.DEFAULT);
     }
 
     MCEFDownloader(String host, String javaCefCommitHash, MCEFPlatform platform,
-                   boolean allowInsecureChecksumForTests, InstallFailureInjector failureInjector,
+                   boolean allowInsecureChecksumForTests, MCEFInstallTransaction.FailureInjector failureInjector,
                    MCEFArchiveExtractor.DownloadLimits downloadLimits) {
         this(host, javaCefCommitHash, platform, allowInsecureChecksumForTests, failureInjector,
                 downloadLimits, null);
@@ -81,18 +73,19 @@ public class MCEFDownloader {
 
     public MCEFDownloader(MCEFSettings settings, String javaCefCommitHash, MCEFPlatform platform) {
         this(settings == null ? null : settings.getDownloadMirror(), javaCefCommitHash, platform, false,
-                InstallFailureInjector.NONE, MCEFArchiveExtractor.DownloadLimits.DEFAULT, settings);
+                MCEFInstallTransaction.FailureInjector.NONE, MCEFArchiveExtractor.DownloadLimits.DEFAULT, settings);
     }
 
     MCEFDownloader(MCEFSettings settings, String javaCefCommitHash, MCEFPlatform platform,
                    boolean allowInsecureChecksumForTests) {
         this(settings == null ? null : settings.getDownloadMirror(), javaCefCommitHash, platform,
-                allowInsecureChecksumForTests, InstallFailureInjector.NONE,
+                allowInsecureChecksumForTests, MCEFInstallTransaction.FailureInjector.NONE,
                 MCEFArchiveExtractor.DownloadLimits.DEFAULT, settings);
     }
 
     private MCEFDownloader(String host, String javaCefCommitHash, MCEFPlatform platform,
-                           boolean allowInsecureChecksumForTests, InstallFailureInjector failureInjector,
+                           boolean allowInsecureChecksumForTests,
+                           MCEFInstallTransaction.FailureInjector failureInjector,
                            MCEFArchiveExtractor.DownloadLimits downloadLimits, MCEFSettings settings) {
         this.host = host;
         this.javaCefCommitHash = javaCefCommitHash;
@@ -119,13 +112,15 @@ public class MCEFDownloader {
         Path librariesDirectory = resolveLibrariesDirectory();
         Files.createDirectories(librariesDirectory);
 
+        MCEFInstallTransaction transaction = new MCEFInstallTransaction(
+                librariesDirectory, platform, javaCefCommitHash, failureInjector);
         Object installLock = INSTALL_LOCKS.computeIfAbsent(librariesDirectory, ignored -> new Object());
         synchronized (installLock) {
-            try (InstallationLock installationLock = acquireInstallationLock(librariesDirectory)) {
+            try (MCEFInstallLock installationLock = MCEFInstallLock.acquire(librariesDirectory, platform)) {
                 if (!installationLock.isValid()) {
                     throw new IOException("Failed to retain java-cef installation lock");
                 }
-                recoverInterruptedInstall(librariesDirectory);
+                transaction.recoverInterruptedInstall();
                 boolean fastVerify = settings == null || settings.isFastVerify();
                 if (verifyInstalled(librariesDirectory, null, fastVerify)) {
                     return;
@@ -136,7 +131,7 @@ public class MCEFDownloader {
                             + "a verified installation; do not generate a manifest from arbitrary copied files");
                 }
 
-                if (tryInstallFromLocalArchive(librariesDirectory)) {
+                if (tryInstallFromLocalArchive(transaction, librariesDirectory)) {
                     return;
                 }
 
@@ -157,7 +152,7 @@ public class MCEFDownloader {
                         }
                         long probeBytes = settings == null ? 1_048_576L : settings.getProbeBytes();
                         int probeTimeoutMs = settings == null ? 10_000 : settings.getProbeTimeoutMs();
-                        if (!MCEFHttpFetcher.probe(source.archiveUrl(javaCefCommitHash, platform),
+                        if (!MCEFHttpRangeDownload.probe(source.archiveUrl(javaCefCommitHash, platform),
                                 probeBytes, probeTimeoutMs)) {
                             failures.add(source.name() + ": probe failed");
                             MCEF.getLogger().warn("java-cef source {} did not pass the probe, trying next source",
@@ -165,7 +160,7 @@ public class MCEFDownloader {
                             continue;
                         }
                         int threads = settings == null ? 1 : settings.getDownloadThreads();
-                        installVerifiedBuild(librariesDirectory, expectedArchiveHash,
+                        installVerifiedBuild(transaction, librariesDirectory, expectedArchiveHash,
                                 source.archiveUrl(javaCefCommitHash, platform), threads);
                         return;
                     } catch (IOException error) {
@@ -205,10 +200,10 @@ public class MCEFDownloader {
             return sources;
         }
         if (settings.getFallbackMirror() != null) {
-            sources.add(new MCEFDownloadSource("R2", settings.getFallbackMirror(), false));
+            sources.add(new MCEFDownloadSource("fallback", settings.getFallbackMirror(), false));
         }
         if (settings.getDownloadMirror() != null) {
-            sources.add(new MCEFDownloadSource("mirror", settings.getDownloadMirror(), false));
+            sources.add(new MCEFDownloadSource("download", settings.getDownloadMirror(), false));
         }
         if (settings.isAllowOfficialFallback()) {
             sources.add(new MCEFDownloadSource("official", settings.getOfficialMirror(), true));
@@ -216,7 +211,8 @@ public class MCEFDownloader {
         return sources;
     }
 
-    private boolean tryInstallFromLocalArchive(Path librariesDirectory) throws IOException {
+    private boolean tryInstallFromLocalArchive(MCEFInstallTransaction transaction, Path librariesDirectory)
+            throws IOException {
         String expectedHash = loadBootstrapHash();
         if (expectedHash == null) {
             return false;
@@ -232,7 +228,7 @@ public class MCEFDownloader {
             return false;
         }
         MCEFDownloadListener.INSTANCE.setTask("Installing local java-cef archive");
-        installFromArchive(librariesDirectory, archive, expectedHash, false);
+        installFromArchive(transaction, librariesDirectory, archive, expectedHash, false);
         return true;
     }
 
@@ -252,57 +248,29 @@ public class MCEFDownloader {
         return value == null ? null : value.trim();
     }
 
-    private InstallationLock acquireInstallationLock(Path librariesDirectory) throws IOException {
-        Path lockPath = librariesDirectory.resolve("." + platform.getNormalizedName() + ".install.lock");
-        if (Files.isSymbolicLink(lockPath)) {
-            throw new IOException("Refusing symbolic-link installation lock: " + lockPath);
-        }
-        FileChannel channel = FileChannel.open(
-                lockPath, StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
-        try {
-            if (!Files.isRegularFile(lockPath, LinkOption.NOFOLLOW_LINKS)) {
-                throw new IOException("Installation lock is not a regular file: " + lockPath);
-            }
-            FileLock lock;
-            try {
-                lock = channel.tryLock();
-            } catch (OverlappingFileLockException exception) {
-                throw new IOException("Another java-cef installation is already in progress for "
-                        + platform.getNormalizedName(), exception);
-            }
-            if (lock == null) {
-                throw new IOException("Another java-cef installation is already in progress for "
-                        + platform.getNormalizedName());
-            }
-            return new InstallationLock(channel, lock);
-        } catch (IOException | RuntimeException exception) {
-            channel.close();
-            throw exception;
-        }
-    }
-
-    private void installVerifiedBuild(Path librariesDirectory, String expectedArchiveHash,
-                                      String archiveUrl, int threads) throws IOException {
+    private void installVerifiedBuild(MCEFInstallTransaction transaction, Path librariesDirectory,
+                                      String expectedArchiveHash, String archiveUrl, int threads)
+            throws IOException {
         String platformName = platform.getNormalizedName();
         Path archive = librariesDirectory.resolve("." + platformName + "-" + UUID.randomUUID() + ".tar.gz");
         try {
             MCEFDownloadListener.INSTANCE.setTask("Downloading Chromium Embedded Framework");
             String actualArchiveHash = MCEFHttpFetcher.retryTransient(() -> threads > 1
-                    ? MCEFHttpFetcher.downloadFileMulti(archiveUrl, archive,
+                    ? MCEFHttpRangeDownload.downloadFileMulti(archiveUrl, archive,
                             downloadLimits.maxArchiveBytes(), threads)
                     : MCEFHttpFetcher.downloadFile(archiveUrl, archive, downloadLimits.maxArchiveBytes()));
             if (!expectedArchiveHash.equalsIgnoreCase(actualArchiveHash)) {
                 throw new IOException("Downloaded java-cef archive SHA-256 mismatch: expected "
                         + expectedArchiveHash + ", got " + actualArchiveHash);
             }
-            installFromArchive(librariesDirectory, archive, expectedArchiveHash, true);
+            installFromArchive(transaction, librariesDirectory, archive, expectedArchiveHash, true);
         } finally {
             Files.deleteIfExists(archive);
         }
     }
 
-    private void installFromArchive(Path librariesDirectory, Path archive, String expectedArchiveHash,
-                                    boolean deleteAfter) throws IOException {
+    private void installFromArchive(MCEFInstallTransaction transaction, Path librariesDirectory, Path archive,
+                                    String expectedArchiveHash, boolean deleteAfter) throws IOException {
         String platformName = platform.getNormalizedName();
         Path stagingDirectory = librariesDirectory.resolve("." + platformName + "-staging-" + UUID.randomUUID());
         IOException failure = null;
@@ -313,7 +281,7 @@ public class MCEFDownloader {
             if (!Files.isDirectory(stagedPlatformDirectory, LinkOption.NOFOLLOW_LINKS)) {
                 throw new IOException("java-cef archive does not contain the expected " + platformName + " directory");
             }
-            publishInstallation(librariesDirectory, stagedPlatformDirectory, expectedArchiveHash, extractedFiles);
+            transaction.publish(stagedPlatformDirectory, expectedArchiveHash, extractedFiles);
             MCEFDownloadListener.INSTANCE.setProgress(1.0f);
         } catch (IOException exception) {
             failure = exception;
@@ -323,180 +291,13 @@ public class MCEFDownloader {
                 if (deleteAfter) {
                     Files.deleteIfExists(archive);
                 }
-                deleteStagingDirectory(librariesDirectory, stagingDirectory);
+                transaction.deleteStagingDirectory(stagingDirectory);
             } catch (IOException cleanupException) {
                 if (failure != null) {
                     failure.addSuppressed(cleanupException);
                 } else {
                     throw cleanupException;
                 }
-            }
-        }
-    }
-
-    private void publishInstallation(Path librariesDirectory, Path stagedPlatformDirectory,
-                                     String archiveHash, List<MCEFInstalledFile> files) throws IOException {
-        Path platformDirectory = librariesDirectory.resolve(platform.getNormalizedName());
-        Path backupDirectory = backupPath(librariesDirectory);
-        Path manifest = MCEFInstallManifest.manifestPath(librariesDirectory, platform);
-        Path manifestBackup = MCEFInstallManifest.manifestBackupPath(librariesDirectory, platform);
-        boolean oldPlatformBackedUp = false;
-        boolean oldManifestBackedUp = false;
-        boolean newPlatformPublished = false;
-        IOException failure = null;
-        try {
-            deleteOwnedTree(librariesDirectory, backupDirectory, backupDirectory.getFileName().toString());
-            Files.deleteIfExists(manifestBackup);
-            if (Files.exists(platformDirectory, LinkOption.NOFOLLOW_LINKS)) {
-                MCEFInstallManifest.rejectSymlinkAncestors(librariesDirectory, platformDirectory);
-                moveReplacing(platformDirectory, backupDirectory);
-                oldPlatformBackedUp = true;
-            }
-            if (Files.exists(manifest, LinkOption.NOFOLLOW_LINKS)) {
-                if (!Files.isRegularFile(manifest, LinkOption.NOFOLLOW_LINKS)) {
-                    throw new IOException("Existing integrity manifest is not a regular file: " + manifest);
-                }
-                moveReplacing(manifest, manifestBackup);
-                oldManifestBackedUp = true;
-            }
-            failureInjector.beforePlatformPublish();
-            moveReplacing(stagedPlatformDirectory, platformDirectory);
-            newPlatformPublished = true;
-            failureInjector.beforeManifestCommit();
-            MCEFInstallManifest.write(librariesDirectory, platform, javaCefCommitHash, archiveHash, files);
-            MCEFInstallManifest.writeStamp(librariesDirectory, platform);
-            Files.deleteIfExists(manifestBackup);
-            deleteOwnedTree(librariesDirectory, backupDirectory, backupDirectory.getFileName().toString());
-        } catch (IOException exception) {
-            failure = exception;
-            rollbackInstallation(librariesDirectory, platformDirectory, backupDirectory, manifest,
-                    manifestBackup, oldPlatformBackedUp, oldManifestBackedUp, newPlatformPublished, exception);
-            throw exception;
-        } finally {
-            if (failure == null) {
-                Files.deleteIfExists(manifestBackup);
-            }
-        }
-    }
-
-    private static void rollbackInstallation(Path librariesDirectory, Path platformDirectory, Path backupDirectory,
-                                             Path manifest, Path manifestBackup, boolean oldPlatformBackedUp,
-                                             boolean oldManifestBackedUp, boolean newPlatformPublished,
-        IOException originalFailure) {
-        try {
-            if (newPlatformPublished) {
-                deleteOwnedTree(librariesDirectory, platformDirectory, platformDirectory.getFileName().toString());
-            }
-            if (oldPlatformBackedUp && Files.exists(backupDirectory, LinkOption.NOFOLLOW_LINKS)) {
-                moveReplacing(backupDirectory, platformDirectory);
-            }
-            if (oldManifestBackedUp && Files.exists(manifestBackup, LinkOption.NOFOLLOW_LINKS)) {
-                Files.deleteIfExists(manifest);
-                moveReplacing(manifestBackup, manifest);
-            }
-        } catch (IOException rollbackFailure) {
-            originalFailure.addSuppressed(rollbackFailure);
-        }
-    }
-
-    private void recoverInterruptedInstall(Path librariesDirectory) throws IOException {
-        Path platformDirectory = librariesDirectory.resolve(platform.getNormalizedName());
-        Path backupDirectory = backupPath(librariesDirectory);
-        Path manifest = MCEFInstallManifest.manifestPath(librariesDirectory, platform);
-        Path manifestBackup = MCEFInstallManifest.manifestBackupPath(librariesDirectory, platform);
-        if (MCEFInstallManifest.validate(librariesDirectory, null, platform, javaCefCommitHash)) {
-            Files.deleteIfExists(manifestBackup);
-            deleteOwnedTree(librariesDirectory, backupDirectory, backupDirectory.getFileName().toString());
-            return;
-        }
-        if (Files.exists(backupDirectory, LinkOption.NOFOLLOW_LINKS)) {
-            if (Files.exists(platformDirectory, LinkOption.NOFOLLOW_LINKS)) {
-                deleteOwnedTree(librariesDirectory, platformDirectory, platformDirectory.getFileName().toString());
-            }
-            moveReplacing(backupDirectory, platformDirectory);
-        }
-        if (Files.exists(manifestBackup, LinkOption.NOFOLLOW_LINKS)) {
-            Files.deleteIfExists(manifest);
-            moveReplacing(manifestBackup, manifest);
-        }
-    }
-
-    private Path backupPath(Path librariesDirectory) {
-        return librariesDirectory.resolve("." + platform.getNormalizedName() + "-backup");
-    }
-
-    static void moveReplacing(Path source, Path target) throws IOException {
-        try {
-            Files.move(source, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (AtomicMoveNotSupportedException exception) {
-            Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
-        }
-    }
-
-    private static void deleteStagingDirectory(Path librariesDirectory, Path stagingDirectory) throws IOException {
-        Path root = librariesDirectory.toAbsolutePath().normalize();
-        Path staging = stagingDirectory.toAbsolutePath().normalize();
-        if (!staging.startsWith(root) || staging.getParent() == null || !staging.getParent().equals(root)
-                || !staging.getFileName().toString().contains("-staging-")) {
-            throw new IOException("Refusing to delete unexpected staging directory: " + staging);
-        }
-        deleteTree(staging);
-    }
-
-    private static void deleteOwnedTree(Path librariesDirectory, Path target, String expectedFileName)
-            throws IOException {
-        Path root = librariesDirectory.toAbsolutePath().normalize();
-        Path normalizedTarget = target.toAbsolutePath().normalize();
-        if (!normalizedTarget.getParent().equals(root)
-                || !normalizedTarget.getFileName().toString().equals(expectedFileName)) {
-            throw new IOException("Refusing to delete unexpected path: " + normalizedTarget);
-        }
-        deleteTree(normalizedTarget);
-    }
-
-    /** Deletes a file, directory or tree. Symbolic links are removed themselves, never followed. */
-    private static void deleteTree(Path target) throws IOException {
-        if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
-            return;
-        }
-        if (Files.isSymbolicLink(target)) {
-            Files.delete(target);
-            return;
-        }
-        try (Stream<Path> paths = Files.walk(target)) {
-            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
-                Files.deleteIfExists(path);
-            }
-        }
-    }
-
-    interface InstallFailureInjector {
-        InstallFailureInjector NONE = new InstallFailureInjector() {};
-
-        default void beforePlatformPublish() throws IOException {}
-
-        default void beforeManifestCommit() throws IOException {}
-    }
-
-    private static final class InstallationLock implements AutoCloseable {
-        private final FileChannel channel;
-        private final FileLock lock;
-
-        private InstallationLock(FileChannel channel, FileLock lock) {
-            this.channel = channel;
-            this.lock = lock;
-        }
-
-        private boolean isValid() {
-            return channel.isOpen() && lock.isValid();
-        }
-
-        @Override
-        public void close() throws IOException {
-            try {
-                lock.release();
-            } finally {
-                channel.close();
             }
         }
     }

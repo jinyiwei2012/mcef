@@ -223,7 +223,7 @@ class MCEFDownloaderTest {
         byte[] archive = new byte[128];
         MCEFDownloader base = downloader(archive, sha256(archive), false);
         MCEFDownloader limited = new MCEFDownloader(base.getHost(), COMMIT,
-                MCEFPlatform.WINDOWS_AMD64, true, MCEFDownloader.InstallFailureInjector.NONE,
+                MCEFPlatform.WINDOWS_AMD64, true, MCEFInstallTransaction.FailureInjector.NONE,
                 new MCEFArchiveExtractor.DownloadLimits(64, 64, 64, 10));
 
         assertThrows(IOException.class, () -> limited.ensureJavaCefBuild(false));
@@ -240,7 +240,7 @@ class MCEFDownloaderTest {
         server = null;
         byte[] newArchive = archive(Map.of("windows_amd64/jcef.dll", "new".getBytes(StandardCharsets.UTF_8)));
         MCEFDownloader platformFailure = downloader(newArchive, sha256(newArchive), false, "updated-commit",
-                new MCEFDownloader.InstallFailureInjector() {
+                new MCEFInstallTransaction.FailureInjector() {
                     @Override
                     public void beforePlatformPublish() throws IOException {
                         throw new IOException("injected platform publish failure");
@@ -254,7 +254,7 @@ class MCEFDownloaderTest {
         server.stop(0);
         server = null;
         MCEFDownloader manifestFailure = downloader(newArchive, sha256(newArchive), false, "updated-commit",
-                new MCEFDownloader.InstallFailureInjector() {
+                new MCEFInstallTransaction.FailureInjector() {
                     @Override
                     public void beforeManifestCommit() throws IOException {
                         throw new IOException("injected manifest commit failure");
@@ -498,12 +498,12 @@ class MCEFDownloaderTest {
     }
 
     private MCEFDownloader downloader(byte[] archive, String checksumContent, boolean truncateArchive,
-                                      MCEFDownloader.InstallFailureInjector failureInjector) throws IOException {
+                                      MCEFInstallTransaction.FailureInjector failureInjector) throws IOException {
         return downloader(archive, checksumContent, truncateArchive, COMMIT, failureInjector);
     }
 
     private MCEFDownloader downloader(byte[] archive, String checksumContent, boolean truncateArchive, String commit,
-                                      MCEFDownloader.InstallFailureInjector failureInjector) throws IOException {
+                                      MCEFInstallTransaction.FailureInjector failureInjector) throws IOException {
         MCEFDownloader base = downloader(archive, checksumContent, truncateArchive, false);
         return new MCEFDownloader(base.getHost(), commit, MCEFPlatform.WINDOWS_AMD64, true, failureInjector);
     }
